@@ -297,6 +297,13 @@ private:
 
     vk::Buffer null_buffer;
 
+    /// Nx2Perf index_rebind: the index buffer last recorded and the recording epoch it holds for.
+    bool bound_index_valid = false;
+    VkBuffer bound_index_buffer = VK_NULL_HANDLE;
+    VkDeviceSize bound_index_offset = 0;
+    VkIndexType bound_index_type = VK_INDEX_TYPE_UINT16;
+    u64 bound_index_epoch = 0;
+
     std::unique_ptr<Uint8Pass> uint8_pass;
     std::unique_ptr<VertexRepackPass> vertex_repack_pass;
     u32 vertex_repack_mask{};

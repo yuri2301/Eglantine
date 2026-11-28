@@ -114,6 +114,8 @@ add_library(video_core STATIC
     nx2_debug_control.cpp
     nx2_debug_control.h
     nx2_diag.h
+    nx2_perf.cpp
+    nx2_perf.h
     nx2_profile.h
     present.h
     pte_kind.h

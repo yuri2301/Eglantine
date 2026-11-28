@@ -191,6 +191,11 @@ private:
     /// Pipelines replaced by a rebuild; queued dispatches may still use them.
     std::vector<std::unique_ptr<ComputePipeline>> retired_compute_pipelines;
     ::Common::unordered_map<GraphicsPipelineCacheKey, std::unique_ptr<GraphicsPipeline>> graphics_cache;
+    /// Nx2Perf pipeline_fast_cache: filled only by the slow path, checked against the full key and
+    /// cleared whenever pipelines are evicted.
+    static constexpr size_t GraphicsFastCacheSize = 256;
+    std::array<GraphicsPipeline*, GraphicsFastCacheSize> graphics_fast_cache{};
+    u64 graphics_fast_mismatches{};
 
     ShaderPools main_pools;
 
