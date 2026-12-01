@@ -35,6 +35,7 @@ add_executable(tests
     video_core/pipeline_optimization.cpp
     video_core/spirv_atomic_retry.cpp
     video_core/spirv_fragment_shuffle.cpp
+    video_core/spirv_nan_safe_min_max.cpp
     video_core/ampere_depth_compare.cpp
     video_core/h264_packet.cpp
     video_core/vertex_repack.cpp
