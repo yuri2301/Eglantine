@@ -73,6 +73,7 @@
 #include "core/hle/service/nvdrv/nvdrv.h"
 #include "core/hle/service/nvdrv/nvdrv_interface.h"
 #include "core/hle/service/nx2_stub_interface.h"
+#include "core/hle/service/nx2_frame_deadline.h"
 #include "core/hle/service/nx2_movie_pacing.h"
 #include "core/hle/service/sm/sm.h"
 #include "core/hle/service/server_manager.h"
@@ -2000,7 +2001,9 @@ private:
         const auto start = std::chrono::steady_clock::now();
         // Long enough to cover shader/pipeline compile stalls: a game that gets more than a few
         // command buffers ahead misses the equal-value gates its other channels acquire.
-        auto deadline = start + std::chrono::milliseconds{4000};
+        FrameWaitDeadline wait_deadline{start, syncpoints.GetGuestSyncpointValue(fence_id),
+                                        m_guest_fence_wait && !unless_gpu_waits};
+        const auto& deadline = wait_deadline.Get();
         if (!syncpoints.IsReadyGuest(fence_id, fence_value)) {
             // Title 1's channels resume and suspend again while they wait on this thread, so any
             // suspension counts, not only an unbroken one.
@@ -2011,6 +2014,8 @@ private:
                 if (!system.IsPoweredOn()) {
                     return true;
                 }
+                wait_deadline.Update(std::chrono::steady_clock::now(),
+                                     syncpoints.GetGuestSyncpointValue(fence_id));
                 if (unless_gpu_waits) {
                     gpu_waited |= system.GPU().HasSuspendedChannels();
                     if (gpu_waited &&
@@ -2055,10 +2060,18 @@ private:
         if (unless_gpu_waits && !syncpoints.IsReadyGuest(fence_id, fence_value)) {
             return false;
         }
-        if (!syncpoints.IsReadyGuest(fence_id, fence_value) && system.IsPoweredOn() &&
-            m_wait_timeouts++ < 64) {
-            LOG_WARNING(Service, "nx2:vi2 present #{} fence ({}, {}) not reached in 4 s (now {})",
-                        m_presents, fence_id, fence_value, syncpoints.GetGuestSyncpointValue(fence_id));
+        const auto waited_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - start)
+                                   .count();
+        if (!syncpoints.IsReadyGuest(fence_id, fence_value)) {
+            if (system.IsPoweredOn() && m_wait_timeouts++ < 64) {
+                LOG_WARNING(Service, "nx2:vi2 present #{} fence ({}, {}) not reached in {} ms (now {})",
+                            m_presents, fence_id, fence_value, waited_ms,
+                            syncpoints.GetGuestSyncpointValue(fence_id));
+            }
+        } else if (waited_ms > FrameWaitDeadline::Flat.count()) {
+            LOG_WARNING(Service, "nx2:vi2 present #{} fence ({}, {}) reached after {} ms", m_presents,
+                        fence_id, fence_value, waited_ms);
         }
         if (m_presents <= 8 || (m_presents % 600) == 0) {
             LOG_INFO(Service, "nx2:vi2 present #{} fence ({}, {}) now {}, waited {} us",
