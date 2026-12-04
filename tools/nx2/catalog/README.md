@@ -38,3 +38,5 @@ python3 -I tools/nx2/catalog.py merge    # bring them in, then commit the JSON w
 ```
 
 Keep entries to names, stages and short notes: no shader code, textures, dumps or other game data.
+
+On Windows use an installed Python (MSYS2 works): the `python3` stub from the Store runs nothing.
