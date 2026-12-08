@@ -214,7 +214,14 @@ static void CollectStoragePointerSlots(const ::Common::unordered_map<u64, u8>& t
                                        std::vector<u64>& pointers, std::vector<u64>& null_slots) {
     for (const auto& [key, type] : types) {
         if ((key >> 63) != 0) {
-            continue; // pointer-table entries
+            // A pointer-table entry that didn't hold a buffer at translation has no access
+            // through it. Ocarina of Time's foliage list build reads its lists from such a table,
+            // and the game fills entries as areas load: without a rebuild, trees near Hyrule
+            // Castle are placed from lists this build never wrote.
+            if (type == 0) {
+                null_slots.push_back(key);
+            }
+            continue;
         }
         if (type != 0) {
             pointers.push_back(key);

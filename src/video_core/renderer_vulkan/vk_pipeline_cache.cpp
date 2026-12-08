@@ -863,9 +863,16 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
 
 bool PipelineCache::NullPointerSlotFilled(const ComputePipeline& pipeline) const {
     const auto& qmd{kepler_compute->launch_description};
+    const auto is_mapped = [this](GPUVAddr address) {
+        return address != 0 && gpu_memory->IsWithinGPUAddressRange(address) &&
+               gpu_memory->IsFullyMappedRange(address, 1);
+    };
     for (const u64 slot : pipeline.null_pointer_slots) {
-        const u32 index = static_cast<u32>(slot >> 32);
+        // Pointer-table entries: bit 63, the entry's offset in the table at bits 40-61.
+        const bool table_entry = (slot >> 63) != 0;
+        const u32 index = static_cast<u32>((slot >> 32) & 0xff);
         const u32 offset = static_cast<u32>(slot);
+        const u32 indirect = static_cast<u32>((slot >> 40) & 0x3fffff);
         if (index >= qmd.const_buffer_config.size() ||
             ((qmd.const_buffer_enable_mask.Value() >> index) & 1) == 0) {
             continue;
@@ -874,9 +881,15 @@ bool PipelineCache::NullPointerSlotFilled(const ComputePipeline& pipeline) const
         if (offset + sizeof(u64) > cbuf.size) {
             continue;
         }
-        const GPUVAddr address = gpu_memory->Read<u64>(cbuf.Address() + offset);
-        if (address != 0 && gpu_memory->IsWithinGPUAddressRange(address) &&
-            gpu_memory->IsFullyMappedRange(address, 1)) {
+        GPUVAddr address = gpu_memory->Read<u64>(cbuf.Address() + offset);
+        if (table_entry) {
+            if (!is_mapped(address) ||
+                !gpu_memory->IsFullyMappedRange(address + indirect, sizeof(u64))) {
+                continue;
+            }
+            address = gpu_memory->Read<u64>(address + indirect);
+        }
+        if (is_mapped(address)) {
             return true;
         }
     }
@@ -947,9 +960,12 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
             std::scoped_lock lock{state.mutex};
             if (pipeline) {
                 // A program rebuilt for a filled pointer slot has a second record: keep the one
-                // that binds more pointers.
+                // that binds more pointers, then the one with fewer empty slots and table entries
+                // (workers finish in any order).
                 auto& slot{compute_cache[key]};
-                if (!slot || slot->pointer_slots.size() < pipeline->pointer_slots.size()) {
+                if (!slot || slot->pointer_slots.size() < pipeline->pointer_slots.size() ||
+                    (slot->pointer_slots.size() == pipeline->pointer_slots.size() &&
+                     slot->null_pointer_slots.size() > pipeline->null_pointer_slots.size())) {
                     slot = std::move(pipeline);
                 }
             }
