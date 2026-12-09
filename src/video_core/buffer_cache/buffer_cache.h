@@ -24,6 +24,7 @@
 #include "video_core/guest_memory.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/nx2.h"
+#include "video_core/nx2_perf.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/texture_cache/util.h"
 
@@ -825,17 +826,57 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
     }
     Nx2Profile::Add(Nx2Profile::Counter::DownloadBytes, total_size_bytes);
     Nx2Profile::Add(Nx2Profile::Counter::DownloadCopies, downloads.size());
-    auto download_staging = runtime.DownloadStagingBuffer(total_size_bytes, true);
+    // download_batch: Ocarina downloads ~13 ranges a fence, each its own copy command. Nearby
+    // ranges of a buffer merge into one copy; the gaps (at most 4 KiB) reach staging only, since
+    // PopAsyncBuffers writes back just download_ranges, the exact ranges.
+    decltype(downloads) batched;
+    u64 batched_size_bytes = 0;
+    if (downloads.size() > 1 && Nx2Perf::On(Nx2Perf::Opt::DownloadBatch)) {
+        constexpr u64 max_gap = 4_KiB;
+        batched.assign(downloads.begin(), downloads.end());
+        std::sort(batched.begin(), batched.end(), [](const auto& lhs, const auto& rhs) {
+            if (lhs.second.index != rhs.second.index) {
+                return lhs.second.index < rhs.second.index;
+            }
+            return lhs.first.src_offset < rhs.first.src_offset;
+        });
+        size_t last = 0;
+        for (size_t i = 1; i < batched.size(); ++i) {
+            BufferCopy& merged = batched[last].first;
+            const BufferCopy& next = batched[i].first;
+            const u64 merged_end = merged.src_offset + merged.size;
+            if (batched[i].second == batched[last].second &&
+                next.src_offset <= merged_end + max_gap) {
+                merged.size =
+                    (std::max)(merged_end, next.src_offset + next.size) - merged.src_offset;
+                continue;
+            }
+            batched[++last] = batched[i];
+        }
+        batched.erase(batched.begin() + last + 1, batched.end());
+        for (auto& [copy, buffer_id] : batched) {
+            copy.dst_offset = batched_size_bytes;
+            batched_size_bytes += Common::AlignUp(copy.size, 64);
+        }
+    }
+    const bool use_batched = !batched.empty();
+    auto download_staging =
+        runtime.DownloadStagingBuffer(use_batched ? batched_size_bytes : total_size_bytes, true);
     boost::container::small_vector<BufferCopy, 4> normalized_copies;
     Common::RangeSet<DAddr> download_ranges;
     runtime.PreCopyBarrier();
     for (auto& [copy, buffer_id] : downloads) {
+        Buffer& buffer = slot_buffers[buffer_id];
+        const DAddr orig_device_addr = static_cast<DAddr>(buffer.CpuAddr()) + copy.src_offset;
+        if (use_batched) {
+            download_ranges.Add(orig_device_addr, copy.size);
+            buffer.MarkUsage(copy.src_offset, copy.size);
+            continue;
+        }
         copy.dst_offset += download_staging.offset;
         const std::array copies{copy};
         BufferCopy second_copy{copy};
-        Buffer& buffer = slot_buffers[buffer_id];
-        second_copy.src_offset = static_cast<size_t>(buffer.CpuAddr()) + copy.src_offset;
-        const DAddr orig_device_addr = static_cast<DAddr>(second_copy.src_offset);
+        second_copy.src_offset = static_cast<size_t>(orig_device_addr);
         if (Nx2Profile::Enabled()) {
             u64 on_dma_pages = 0;
             const auto& pages = Nx2Profile::DmaReadPages();
@@ -853,6 +894,24 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
         buffer.MarkUsage(copy.src_offset, copy.size);
         runtime.CopyBuffer(download_staging.buffer, buffer, copies, false);
         normalized_copies.push_back(second_copy);
+    }
+    if (use_batched) {
+        boost::container::small_vector<BufferCopy, 16> copies;
+        for (size_t i = 0; i < batched.size();) {
+            const BufferId buffer_id = batched[i].second;
+            Buffer& buffer = slot_buffers[buffer_id];
+            copies.clear();
+            for (; i < batched.size() && batched[i].second == buffer_id; ++i) {
+                BufferCopy copy = batched[i].first;
+                copy.dst_offset += download_staging.offset;
+                copies.push_back(copy);
+                BufferCopy second_copy{copy};
+                second_copy.src_offset = static_cast<size_t>(buffer.CpuAddr()) + copy.src_offset;
+                normalized_copies.push_back(second_copy);
+            }
+            runtime.CopyBuffer(download_staging.buffer, buffer,
+                               std::span<const BufferCopy>(copies.data(), copies.size()), false);
+        }
     }
     runtime.PostCopyBarrier();
     pending_downloads.emplace_back(std::move(normalized_copies));

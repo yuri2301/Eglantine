@@ -178,6 +178,8 @@ private:
     void PrepareDraw(bool is_indexed, Func&&);
 
     void FlushWork();
+    /// Submits recorded draws early while the front waits or the host GPU is idle.
+    bool SubmitWhileWaited();
 
     /// Records the copies of the command list pages the work just recorded wrote and submits, so
     /// the GPU makes them now (BufferCache::Nx2CopyListPages).
@@ -260,6 +262,9 @@ private:
     boost::container::static_vector<VkSampler, MAX_TEXTURES> sampler_handles;
 
     u32 draw_counter = 0;
+    bool submit_while_waited{};  ///< Nx2Perf submit_while_waited
+    u32 submit_waited_draws{64}; ///< draws to submit while the front waits for the back
+    u32 submit_idle_draws{128};  ///< draws to submit once the host GPU is idle
     bool mesh_draw{}; ///< the draw being prepared uses a task/mesh pipeline
 };
 

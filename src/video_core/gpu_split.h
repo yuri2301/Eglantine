@@ -70,6 +70,13 @@ public:
     [[nodiscard]] bool BackRunning() const {
         return back_running.load(std::memory_order_acquire);
     }
+    /// Any thread, a hint (relaxed loads): whether the front waits for the back now, for a ring
+    /// position, a drain or a submission (hook_requested), or asleep waiting for the back.
+    [[nodiscard]] bool FrontWaitsForBack() const {
+        return wait_target.load(std::memory_order_relaxed) != ~u64{0} ||
+               hook_requested.load(std::memory_order_relaxed) ||
+               front_waiting.load(std::memory_order_relaxed);
+    }
     /// Any thread: has the back call the idle hook soon, between entries or at once if it sleeps.
     void RequestIdleHook() {
         hook_requested.store(true, std::memory_order_seq_cst);

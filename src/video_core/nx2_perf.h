@@ -137,7 +137,9 @@ constexpr u64 Bit(Opt opt) {
 inline constexpr u64 PortedMask() {
     u64 mask = 0;
     for (const Opt opt : std::initializer_list<Opt>{Opt::IndexRebind, Opt::PipelineFastCache, Opt::DrawPreamble,
-                                                     Opt::HandlePageCache}) {
+                                                     Opt::HandlePageCache, Opt::SubmitBudget,
+                                                     Opt::FenceFlush, Opt::DownloadBatch,
+                                                     Opt::SubmitWhileWaited}) {
         mask |= Bit(opt);
     }
     return mask;

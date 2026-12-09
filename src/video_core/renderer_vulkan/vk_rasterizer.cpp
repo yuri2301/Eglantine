@@ -25,6 +25,7 @@
 #include <boost/container/small_vector.hpp>
 #include <fmt/format.h>
 
+#include "video_core/nx2_perf.h"
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 
 #include "common/assert.h"
@@ -291,6 +292,22 @@ RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra
     VideoCommon::GpuSplit::Get().SetIdleHook(
         [](void* argument) { static_cast<Scheduler*>(argument)->FlushDeferred(); },
         &scheduler);
+    submit_while_waited =
+        VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::SubmitWhileWaited);
+    if (submit_while_waited) {
+        const auto draws = [](const char* name, u32 fallback) {
+            const char* value = std::getenv(name);
+            if (value == nullptr || value[0] < '0' || value[0] > '9') {
+                return fallback;
+            }
+            char* end = nullptr;
+            const unsigned long parsed = std::strtoul(value, &end, 10);
+            return *end == '\0' ? static_cast<u32>(std::clamp(parsed, 1UL, 1'048'576UL))
+                                : fallback;
+        };
+        submit_waited_draws = draws("EDEN_NX2_SUBMIT_WAITED_DRAWS", 64);
+        submit_idle_draws = draws("EDEN_NX2_SUBMIT_IDLE_DRAWS", 128);
+    }
 }
 
 RasterizerVulkan::~RasterizerVulkan() {
@@ -1137,7 +1154,10 @@ void Vulkan::RasterizerVulkan::DisableGraphicsUniformBuffer(size_t stage, u32 in
 void RasterizerVulkan::FlushAll() {}
 
 void RasterizerVulkan::SubmitNx2ListCopies() {
-    if (buffer_cache.Nx2CopyListPages(scheduler.CurrentTick()) && !scheduler.DeferFlush()) {
+    // fence_flush defers fences longer: the front waits for list copies, so they go now.
+    if (buffer_cache.Nx2CopyListPages(scheduler.CurrentTick()) &&
+        (VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::FenceFlush) ||
+         !scheduler.DeferFlush())) {
         scheduler.Flush();
     }
 }
@@ -1706,12 +1726,22 @@ void RasterizerVulkan::FlushWork() {
 #endif // __ANDROID__
 
     static_assert(DRAWS_TO_DISPATCH % (CHECK_MASK + 1) == 0);
+    if (submit_while_waited) {
+        scheduler.NoteDraw();
+    }
     if ((++draw_counter & CHECK_MASK) != 0) {
         return;
     }
+    if (submit_while_waited && Tegra::g_nx2_ampere.load(std::memory_order_relaxed) &&
+        VideoCommon::GpuSplit::OnBackThread() && SubmitWhileWaited()) {
+        draw_counter = 0;
+        return;
+    }
     // Keep the host GPU working while native commands are still being recorded.
+    // submit_budget: 4096 draws a submission on desktop Vulkan (128 was tuned for MoltenVK).
     static const u32 native_flush_draws = [] {
-        constexpr u32 fallback = 128;
+        const u32 fallback =
+            VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::SubmitBudget) ? 4096U : 128U;
         const char* value = std::getenv("EDEN_NX2_FLUSH_DRAWS");
         if (value == nullptr || value[0] < '0' || value[0] > '9') {
             return fallback;
@@ -1732,6 +1762,23 @@ void RasterizerVulkan::FlushWork() {
     }
     scheduler.Flush();
     draw_counter = 0;
+}
+
+bool RasterizerVulkan::SubmitWhileWaited() {
+    // A fence or list copy submitted later waits behind everything recorded since the last
+    // submission: the host GPU starts on it now while the front can't use the time, or the GPU
+    // would sit idle. The same commands in the same order; only the submission moves, at a draw
+    // boundary on the back, as fences and list copies already submit.
+    const u32 draws = scheduler.DrawsSinceSubmit();
+    if (draws >= submit_waited_draws && VideoCommon::GpuSplit::Get().FrontWaitsForBack()) {
+        scheduler.Flush();
+        return true;
+    }
+    if (draws >= submit_idle_draws && scheduler.GpuCaughtUp()) {
+        scheduler.Flush();
+        return true;
+    }
+    return false;
 }
 
 AccelerateDMA::AccelerateDMA(BufferCache& buffer_cache_, TextureCache& texture_cache_,
