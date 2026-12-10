@@ -706,6 +706,7 @@ struct Memory::Impl {
 
     void ArmFrameGuard(std::function<bool()> wait_done, u64 serial) {
         frame_guard_enabled.store(true, std::memory_order_relaxed);
+        const auto arm_start = std::chrono::steady_clock::now();
         std::scoped_lock lk{frame_guard_mutex};
         DisarmFrameGuardLocked();
         // Pages still cached trap on their own (HandleRasterizerWrite); uncached ones written
@@ -721,8 +722,13 @@ struct Memory::Impl {
         frame_guard_wait = std::move(wait_done);
         frame_guard_serial = serial;
         ++frame_guard_generation;
+        frame_guard_generation_seen.store(frame_guard_generation, std::memory_order_release);
         ++frame_guard_stats.arms;
         frame_guard_stats.pages += guarded_pages.size();
+        frame_guard_stats.arm_us += static_cast<u64>(
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now() - arm_start)
+                .count());
         frame_guard_armed.store(true, std::memory_order_release);
     }
 
@@ -769,6 +775,29 @@ struct Memory::Impl {
     /// Only guest cores wait; service threads may be what the GPU thread waits on.
     /// Without a wait (counting mode), records the write (Nx2FrameHazard) and lets it through.
     void FrameGuardWait(u64 vaddr, size_t size) {
+        // Copy mode: only a page's first write since the arm does anything (copy, unprotect).
+        // Every later write to a still rasterizer-cached page lands here again, from all guest
+        // cores at once: answer those without the lock.
+        const size_t seen_core = system.GetCurrentHostThreadID();
+        const u64 seen_first = vaddr >> YUZU_PAGEBITS;
+        const u64 seen_last = (vaddr + (size == 0 ? 1 : size) - 1) >> YUZU_PAGEBITS;
+        if (seen_core < Core::Hardware::NUM_CPU_CORES && seen_last - seen_first < 4) {
+            const u64 seen_generation =
+                frame_guard_generation_seen.load(std::memory_order_acquire);
+            const auto& seen = frame_guard_seen[seen_core];
+            bool handled = true;
+            for (u64 page = seen_first; page <= seen_last; ++page) {
+                const FrameGuardSeenPage& entry = seen[page % FrameGuardSeenSlots];
+                if (entry.page != page || entry.generation != seen_generation) {
+                    handled = false;
+                    break;
+                }
+            }
+            if (handled) {
+                ++frame_guard_fast_skips[seen_core];
+                return;
+            }
+        }
         std::function<bool()> wait;
         u64 generation{};
         {
@@ -800,6 +829,12 @@ struct Memory::Impl {
                     guarded_pages.erase(begin, end);
                 }
                 ++frame_guard_stats.waits;
+                if (seen_core < Core::Hardware::NUM_CPU_CORES) {
+                    auto& seen = frame_guard_seen[seen_core];
+                    for (u64 page = first; page <= last; ++page) {
+                        seen[page % FrameGuardSeenSlots] = {page, frame_guard_generation};
+                    }
+                }
                 return;
             }
             if (system.GetCurrentHostThreadID() >= Core::Hardware::NUM_CPU_CORES) {
@@ -845,8 +880,11 @@ struct Memory::Impl {
 
     Memory::FrameGuardStats TakeFrameGuardStats() {
         std::scoped_lock lk{frame_guard_mutex};
-        const auto stats = frame_guard_stats;
+        auto stats = frame_guard_stats;
         frame_guard_stats = {};
+        for (u64& skips : frame_guard_fast_skips) {
+            stats.fast_skips += std::exchange(skips, 0);
+        }
         return stats;
     }
 
@@ -1088,7 +1126,15 @@ struct Memory::Impl {
     }
 
     void HandleRasterizerWrite(VAddr v_address, size_t size) {
-        if (frame_guard_armed.load(std::memory_order_acquire)) [[unlikely]] {
+        // Running a frame ahead (Ocarina of Time's frame overlap copies), the GPU thread is
+        // still drawing the previous frame while the game writes this one, holding the buffer
+        // and texture cache locks for each draw. Asking those caches about every written page
+        // here made the game's cores queue on the locks (85 ms frames against 63 ms waiting for
+        // each frame). Record the write instead, as writes to GPU-modified memory already are:
+        // the GPU thread applies it at its next fence (InvalidateGPUCache), and until this
+        // frame's fence its reads of the old data take the overlap copies.
+        const bool frame_overlap = frame_guard_armed.load(std::memory_order_acquire);
+        if (frame_overlap) [[unlikely]] {
             FrameGuardWait(v_address, size);
         }
         const auto* p = GetPointerImpl(
@@ -1118,7 +1164,7 @@ struct Memory::Impl {
             if (current_area.last_address != subaddress) {
                 // Short circuit the need to check for address/size
                 auto const do_collection = (address != 0 && size != 0)
-                    && system.GPU().OnCPUWrite(address, size);
+                    && (frame_overlap || system.GPU().OnCPUWrite(address, size));
                 if (do_collection) {
                     current_area.last_address = subaddress;
                 } else {
@@ -1172,6 +1218,18 @@ struct Memory::Impl {
     u64 frame_guard_serial{};
     Common::ScratchBuffer<u32> frame_guard_scratch;
     u64 frame_guard_generation{};
+    /// frame_guard_generation for the lock-free check in FrameGuardWait.
+    std::atomic<u64> frame_guard_generation_seen{};
+    /// Per guest core: pages whose first write since the last arm was already handled (copied,
+    /// unprotected), so later writes skip frame_guard_mutex. Direct mapped by page number.
+    struct FrameGuardSeenPage {
+        u64 page;
+        u64 generation;
+    };
+    static constexpr size_t FrameGuardSeenSlots = 256;
+    std::array<std::array<FrameGuardSeenPage, FrameGuardSeenSlots>, Core::Hardware::NUM_CPU_CORES>
+        frame_guard_seen{};
+    std::array<u64, Core::Hardware::NUM_CPU_CORES> frame_guard_fast_skips{};
     Memory::FrameGuardStats frame_guard_stats{};
     std::atomic<bool> frame_guard_enabled{};
     std::atomic<bool> frame_guard_armed{};

@@ -506,6 +506,8 @@ public:
         u64 waits{};
         u64 wait_us{};
         u64 timeouts{};
+        u64 fast_skips{}; ///< Writes to pages this core already handled for the armed frame
+        u64 arm_us{};     ///< Time spent arming (protecting the guarded pages)
     };
     /// Counts since the previous call.
     FrameGuardStats TakeFrameGuardStats();

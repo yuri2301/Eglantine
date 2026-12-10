@@ -1880,13 +1880,15 @@ private:
                     LOG_INFO(Service,
                              "nx2:vi2 frame overlap: {} frames armed, {} guarded pages on average, "
                              "{} trapped writes, {} pages copied; reads that took a copy: device {} ({} B), span {} ({} B), gpu {} ({} B), buffer "
-                             "pointer {} ({} B); {} distinct pages",
+                             "pointer {} ({} B); {} distinct pages; {} writes to pages already "
+                             "handled, arming {} us per frame",
                              guard.arms, guard.arms ? guard.pages / guard.arms : 0, guard.waits,
                              h.recorded, h.hits[R::DeviceRead].count, h.hits[R::DeviceRead].bytes,
                              h.hits[R::DeviceSpan].count, h.hits[R::DeviceSpan].bytes,
                              h.hits[R::GpuRead].count, h.hits[R::GpuRead].bytes,
                              h.hits[R::BufferPointer].count, h.hits[R::BufferPointer].bytes,
-                             h.distinct_pages);
+                             h.distinct_pages, guard.fast_skips,
+                             guard.arms ? guard.arm_us / guard.arms : 0);
                     std::string top;
                     for (const auto& [page, count] : h.top_pages) {
                         top += fmt::format(" {:#x}:{}", page, count);
