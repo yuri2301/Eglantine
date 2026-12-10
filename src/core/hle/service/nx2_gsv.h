@@ -1795,8 +1795,13 @@ private:
             // were at most a frame behind, rewrote command lists Eden had not read yet (misread
             // commands, then crashes, with a slow GPU). Wait for this frame too then. Not when a
             // suspended channel brought us here: this frame can't finish before the present
-            // returns.
-            const bool gpu_behind = frames_ahead == 1 && m_previous_fence_id < 192 &&
+            // returns. Not for Ocarina of Time with frame overlap copies either: there the GPU
+            // thread's stages are the limit, and overlapping its frames is the point. Waiting for
+            // the previous frame alone keeps it at most one frame behind, as on the frames that
+            // already ran ahead, but this fallback made most Hyrule Field frames (167-374 of
+            // 600) wait for both frames, so frame-ahead could not beat waiting for each frame.
+            const bool gpu_behind = frames_ahead == 1 && !frame_overlap_copies &&
+                                    m_previous_fence_id < 192 &&
                                     !system.Host1x().GetSyncpointManager().IsReadyGuest(
                                         m_previous_fence_id, m_previous_fence_value);
             WaitForFrame(m_previous_fence_id, m_previous_fence_value);
