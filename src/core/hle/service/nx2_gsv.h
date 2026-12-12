@@ -1761,9 +1761,11 @@ private:
         // ahead, where it rewrote memory the GPU thread hadn't read yet (misread commands, then
         // a freeze or crash; rubberbanding while moving). Title 1 runs ahead without either.
         // Ocarina of Time a frame ahead rewrote data the GPU thread still read for this frame, and
-        // the frame rendered with the next one's (one-frame white flashes of its foliage). It waits
-        // for each frame unless "prepare the next frame while the GPU works" is on, where the GPU
-        // thread reads that data through frame overlap copies instead (below).
+        // the frame rendered with the next one's (one-frame white flashes of its foliage). The GPU
+        // thread now reads that data through frame overlap copies (below), so it always runs a
+        // frame ahead with parallel execution, whatever "prepare the next frame while the GPU
+        // works" says: waiting for each frame left the GPU threads' stages idle in turn (Hyrule
+        // Field: ~58 of each 63 ms frame waiting on the fence). EDEN_NX2_FRAMES_AHEAD=0 waits.
         constexpr u64 DonkeyKongBananzaProgramId = 0x040074A01BF12000ULL;
         constexpr u64 OcarinaOfTimeProgramId = 0x0400486024DEC000ULL;
         int frames_ahead = frames_ahead_env != -1
@@ -1773,9 +1775,11 @@ private:
                                       ? 1
                                       : -1);
         const u64 app_program_id = system.GetApplicationProcessProgramID();
-        if (frames_ahead_env == -1 && (app_program_id == DonkeyKongBananzaProgramId ||
-                                       (app_program_id == OcarinaOfTimeProgramId && frames_ahead != 1))) {
+        if (frames_ahead_env == -1 && app_program_id == DonkeyKongBananzaProgramId) {
             frames_ahead = 0;
+        }
+        if (frames_ahead_env == -1 && app_program_id == OcarinaOfTimeProgramId) {
+            frames_ahead = Settings::ParallelExecutionActive() ? 1 : 0;
         }
         // Running ahead, Ocarina of Time reads its foliage data through frame overlap copies.
         const bool frame_overlap_copies =
@@ -1838,7 +1842,7 @@ private:
         const auto waited = std::chrono::steady_clock::now();
         Composite(w[5], ~w[22], w[24], w[7]);
         const auto composited = std::chrono::steady_clock::now();
-        PaceToVblank(w[12], ctx.GetThread().GetOwnerProcess());
+        PaceToVblank(w[12]);
         const auto paced = std::chrono::steady_clock::now();
         // Ocarina of Time's next step from the time between presents (nx2_oot_time.h).
         if (const u64 address = Nx2OotTime::delta_address.load(std::memory_order_relaxed);
@@ -1936,7 +1940,7 @@ private:
     // timing: present word 12, (swap interval << 16) | refresh rate. Fire Emblem: Fortune's Weave
     // sends 0x1003c during its boot logos and 0x2003c (two vblanks per frame, 30 fps) after; paced
     // at every vblank it ran at double speed. EDEN_NX2_SWAP_INTERVAL=<n> forces the interval.
-    void PaceToVblank(u32 timing, const Kernel::KProcess* process) {
+    void PaceToVblank(u32 timing) {
         if (!Settings::values.use_speed_limit.GetValue() || Settings::SpeedLimit() == 0) {
             return;
         }
@@ -1949,13 +1953,7 @@ private:
             const char* value = std::getenv("EDEN_NX2_SWAP_INTERVAL");
             return value ? static_cast<u32>(std::strtoul(value, nullptr, 10)) : 0U;
         }();
-        const bool mkw_dynamic =
-            process != nullptr && process->GetProgramId() == Settings::MarioKartWorldProgramId &&
-            process->IsMkwDynamicFpsPatchApplied() && Settings::values.mkw_dynamic_fps.GetValue();
         u32 swap_interval = std::clamp<u32>(timing >> 16, 1, 4);
-        if (mkw_dynamic) {
-            swap_interval = 1;
-        }
         // LOCAL TEST (Zelda): not while a video plays. Ocarina's cutscene videos are 60 fps AV1;
         // forced to two vblanks a frame they played at half rate.
         const s64 video_ns = g_nx2_video_last_frame_ns.load(std::memory_order_relaxed);
