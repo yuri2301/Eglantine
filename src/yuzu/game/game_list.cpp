@@ -521,7 +521,7 @@ void GameList::AddGamePopup(QMenu& context_menu, u64 program_id, const std::stri
         edit_nup = context_menu.addAction(tr("Edit NUP Metadata..."));
         edit_nup->setEnabled(!nup_conversion_running);
     }
-    QAction* properties = context_menu.addAction(tr("Configure Game"));
+    QAction* properties = context_menu.addAction(tr("Properties and Add-Ons"));
 
     favorite->setVisible(program_id != 0);
     favorite->setCheckable(true);

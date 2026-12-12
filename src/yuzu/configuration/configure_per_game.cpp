@@ -55,39 +55,15 @@ ConfigurePerGame::ConfigurePerGame(QWidget* parent, u64 title_id_, const std::st
       system{system_},
       builder{std::make_unique<ConfigurationShared::Builder>(this, !system_.IsPoweredOn())},
       tab_group{std::make_shared<std::vector<ConfigurationShared::Tab*>>()} {
-    const auto file_path = std::filesystem::path(Common::FS::ToU8String(file_name));
-    const auto config_file_name = title_id == 0 ? Common::FS::PathToUTF8String(file_path.filename())
-                                                : fmt::format("{:016X}", title_id);
-    game_config = std::make_unique<QtConfig>(config_file_name, Config::ConfigType::PerGameConfig);
+    // One set of settings for every game: this window keeps the game's information and its
+    // add-ons (stored with the global configuration), and no per-game setting tabs.
+    (void)file_name;
+    (void)vk_device_records;
     addons_tab = std::make_unique<ConfigurePerGameAddons>(system_, this);
-    audio_tab = std::make_unique<ConfigureAudio>(system_, tab_group, *builder, this);
-    cpu_tab = std::make_unique<ConfigureCpu>(system_, tab_group, *builder, this);
-    graphics_advanced_tab =
-        std::make_unique<ConfigureGraphicsAdvanced>(system_, tab_group, *builder, this);
-    graphics_extensions_tab =
-        std::make_unique<ConfigureGraphicsExtensions>(system_, tab_group, *builder, this);
-    nx2_rig_tab = std::make_unique<ConfigureNx2Rig>(system_, tab_group, *builder, this);
-    graphics_tab = std::make_unique<ConfigureGraphics>(
-        system_, vk_device_records, [&]() { graphics_advanced_tab->ExposeComputeOption(); },
-        [](Settings::AspectRatio, Settings::ResolutionSetup) {}, tab_group, *builder, this);
-    input_tab = std::make_unique<ConfigureInputPerGame>(system_, game_config.get(), this);
-    system_tab = std::make_unique<ConfigureSystem>(system_, tab_group, *builder, this);
-    network_tab = std::make_unique<ConfigureNetwork>(system_, this);
-    applets_tab = std::make_unique<ConfigureApplets>(system_, tab_group, *builder, this);
 
     ui->setupUi(this);
 
-    ui->tabWidget->addTab(nx2_rig_tab.get(), tr("Switch 2 Rig"));
     ui->tabWidget->addTab(addons_tab.get(), tr("Add-Ons"));
-    ui->tabWidget->addTab(system_tab.get(), tr("System"));
-    ui->tabWidget->addTab(cpu_tab.get(), tr("CPU"));
-    ui->tabWidget->addTab(graphics_tab.get(), tr("Graphics"));
-    ui->tabWidget->addTab(graphics_advanced_tab.get(), tr("Adv. Graphics"));
-    ui->tabWidget->addTab(graphics_extensions_tab.get(), tr("Ext. Graphics"));
-    ui->tabWidget->addTab(audio_tab.get(), tr("Audio"));
-    ui->tabWidget->addTab(input_tab.get(), tr("Input Profiles"));
-    ui->tabWidget->addTab(network_tab.get(), tr("Network"));
-    ui->tabWidget->addTab(applets_tab.get(), tr("Applets"));
 
     setFocusPolicy(Qt::ClickFocus);
     setWindowTitle(tr("Properties"));
@@ -109,24 +85,10 @@ ConfigurePerGame::ConfigurePerGame(QWidget* parent, u64 title_id_, const std::st
 ConfigurePerGame::~ConfigurePerGame() = default;
 
 void ConfigurePerGame::ApplyConfiguration() {
-    for (const auto tab : *tab_group) {
-        tab->ApplyConfiguration();
-    }
     addons_tab->ApplyConfiguration();
-    input_tab->ApplyConfiguration();
-    network_tab->ApplyConfiguration();
-    applets_tab->ApplyConfiguration();
-
-    if (Settings::IsDockedMode() && Settings::values.players.GetValue()[0].controller_type ==
-                                        Settings::ControllerType::Handheld) {
-        Settings::values.use_docked_mode.SetValue(Settings::ConsoleMode::Handheld);
-        Settings::values.use_docked_mode.SetGlobal(true);
-    }
 
     system.ApplySettings();
     Settings::LogSettings();
-
-    game_config->SaveAllValues();
 }
 
 void ConfigurePerGame::changeEvent(QEvent* event) {

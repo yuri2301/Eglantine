@@ -1956,13 +1956,8 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
 
     if (loader != nullptr && loader->ReadProgramId(title_id) == Loader::ResultStatus::Success &&
         type == StartGameType::Normal) {
-        // Load per game settings
-        const auto file_path =
-            std::filesystem::path{Common::U16StringFromBuffer(filename.utf16(), filename.size())};
-        const auto config_file_name = title_id == 0
-                                          ? Common::FS::PathToUTF8String(file_path.filename())
-                                          : fmt::format("{:016X}", title_id);
-        QtConfig per_game_config(config_file_name, Config::ConfigType::PerGameConfig);
+        // Pitoco has one set of settings for every game: per-game configuration files (custom/)
+        // are no longer loaded.
         QtCommon::system->HIDCore().ReloadInputDevices();
         QtCommon::system->ApplySettings();
     }
