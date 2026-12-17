@@ -655,8 +655,6 @@ struct Values {
                                                         "nx2_texture_vram_share",
                                                         Category::Nx2Rig,
                                                         Specialization::Scalar};
-    SwitchableSetting<bool> nx2_pin_gpu_threads{linkage, false, "nx2_pin_gpu_threads",
-                                                Category::Nx2Rig};
     SwitchableSetting<bool> nx2_high_priority{linkage, false, "nx2_high_priority",
                                               Category::Nx2Rig};
     SwitchableSetting<bool> nx2_keep_in_ram{linkage, false, "nx2_keep_in_ram", Category::Nx2Rig};
@@ -681,13 +679,10 @@ struct Values {
                                                         Specialization::Default,
                                                         true,
                                                         true};
-    SwitchableSetting<bool> async_presentation{linkage,
-#ifdef __ANDROID__
-                                               true,
-#else
-                                               false,
-#endif
-                                               "async_presentation", Category::RendererHacks};
+    // On by default everywhere: presenting on the GPU back thread made it wait for the Vulkan
+    // worker and the swapchain once per frame, and the back thread is the stage frames wait for.
+    SwitchableSetting<bool> async_presentation{linkage, true, "async_presentation",
+                                               Category::RendererHacks};
 
     SwitchableSetting<bool> fix_bloom_effects{linkage, false, "fix_bloom_effects",
                                                      Category::RendererHacks};

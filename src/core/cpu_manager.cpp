@@ -175,6 +175,10 @@ void CpuManager::RunThread(std::stop_token token, std::size_t core) {
     Common::SetCurrentThreadName(name.c_str());
     Common::SetCurrentThreadPriority(Common::ThreadPriority::Critical);
     Common::SetCurrentThreadToPerformanceCores();
+    // Emulated cores leave the render core to the GPU back thread (Common::GetRenderCorePlan).
+    if (Settings::ParallelExecutionActive()) {
+        Common::KeepCurrentThreadOffRenderCore();
+    }
     auto& data = core_data[core];
     data.host_context = Common::Fiber::ThreadToFiber();
 

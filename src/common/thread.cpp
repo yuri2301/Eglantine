@@ -6,7 +6,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
+#include <cstdlib>
 #include <string>
 #include <thread>
 #include <vector>
@@ -575,38 +577,88 @@ void SetCurrentThreadToAllCores() {
 #endif
 }
 
-bool PinCurrentThreadToPhysicalCoreFromLast(u32 index_from_last) {
+namespace {
+
+// Why a render core: in Mario Kart World and Ocarina of Time the GPU back thread is the stage
+// every frame waits for (~80% busy, 26-34 ms of each 35-45 ms frame on the i5-10400F, Dec 2026
+// logs), while the host runs six emulated CPU cores (~70% busy each), the GPU front thread and the
+// Vulkan worker on six physical cores. Windows then often runs the back thread beside a busy
+// emulated core on the same physical core, where both get roughly 60-70% of the core's speed.
+// The back thread and the Vulkan worker feed each other (one records draws, the other turns them
+// into Vulkan commands), so they share the core; the rest keep the other five.
+struct RenderCorePlan {
+    u64 render{};
+    u64 others{};
+};
+
+const RenderCorePlan& GetRenderCorePlan() {
+    static const RenderCorePlan plan = [] {
+        RenderCorePlan result{};
 #ifdef _WIN32
-    DWORD length = 0;
-    GetLogicalProcessorInformation(nullptr, &length);
-    if (length == 0) {
-        return false;
-    }
-    std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION> info(length /
-                                                          sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION));
-    if (!GetLogicalProcessorInformation(info.data(), &length)) {
-        return false;
-    }
-    std::vector<ULONG_PTR> cores;
-    for (const auto& entry : info) {
-        if (entry.Relationship == RelationProcessorCore) {
-            cores.push_back(entry.ProcessorMask);
+        if (const char* value = std::getenv("EDEN_NX2_RIG_CORES"); value && value[0] == '0') {
+            LOG_INFO(Common, "Render core: off (EDEN_NX2_RIG_CORES=0)");
+            return result;
         }
-    }
-    if (index_from_last >= cores.size()) {
-        return false;
-    }
-    const ULONG_PTR mask = cores[cores.size() - 1 - index_from_last];
-    if (SetThreadAffinityMask(GetCurrentThread(), mask) == 0) {
-        return false;
-    }
-    LOG_INFO(Common, "Thread pinned to physical core {} of {} (mask {:#x})",
-             cores.size() - 1 - index_from_last, cores.size(), static_cast<u64>(mask));
-    return true;
+        DWORD length = 0;
+        GetLogicalProcessorInformation(nullptr, &length);
+        if (length == 0) {
+            return result;
+        }
+        std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION> info(
+            length / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION));
+        if (!GetLogicalProcessorInformation(info.data(), &length)) {
+            return result;
+        }
+        std::vector<u64> cores;
+        u64 all{};
+        for (const auto& entry : info) {
+            if (entry.Relationship == RelationProcessorCore) {
+                cores.push_back(static_cast<u64>(entry.ProcessorMask));
+                all |= static_cast<u64>(entry.ProcessorMask);
+            }
+        }
+        // Hybrid CPUs (single-thread efficiency cores) and CPUs without SMT fail this check:
+        // they are left to Windows, which knows their core classes.
+        const bool two_threads_each =
+            std::all_of(cores.begin(), cores.end(), [](u64 mask) { return std::popcount(mask) == 2; });
+        DWORD_PTR process_mask{};
+        DWORD_PTR system_mask{};
+        if (cores.size() < 6 || !two_threads_each ||
+            !GetProcessAffinityMask(GetCurrentProcess(), &process_mask, &system_mask) ||
+            (static_cast<u64>(process_mask) & all) != all) {
+            LOG_INFO(Common, "Render core: not used on this CPU ({} physical cores)", cores.size());
+            return result;
+        }
+        result.render = cores.back();
+        result.others = all & ~result.render;
+        LOG_INFO(Common,
+                 "Render core: GPU back thread and Vulkan worker on logical processors {:#x}, "
+                 "emulated CPU cores and GPU front thread on {:#x}",
+                 result.render, result.others);
+#endif
+        return result;
+    }();
+    return plan;
+}
+
+bool SetCurrentThreadMask(u64 mask) {
+#ifdef _WIN32
+    return mask != 0 &&
+           SetThreadAffinityMask(GetCurrentThread(), static_cast<DWORD_PTR>(mask)) != 0;
 #else
-    (void)index_from_last;
+    (void)mask;
     return false;
 #endif
+}
+
+} // Anonymous namespace
+
+bool PinCurrentThreadToRenderCore() {
+    return SetCurrentThreadMask(GetRenderCorePlan().render);
+}
+
+bool KeepCurrentThreadOffRenderCore() {
+    return SetCurrentThreadMask(GetRenderCorePlan().others);
 }
 
 void SetProcessHighPriority(bool high) {

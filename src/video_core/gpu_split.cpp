@@ -570,8 +570,8 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
     back_running.store(true, std::memory_order_release);
     Common::SetCurrentThreadPriority(Common::ThreadPriority::Critical);
     Common::SetCurrentThreadToPerformanceCores();
-    if (Settings::ParallelExecutionActive() && Settings::values.nx2_pin_gpu_threads.GetValue()) {
-        Common::PinCurrentThreadToPhysicalCoreFromLast(1);
+    if (Settings::ParallelExecutionActive()) {
+        Common::PinCurrentThreadToRenderCore();
     }
     system->RegisterHostThread();
 #ifdef _WIN32
