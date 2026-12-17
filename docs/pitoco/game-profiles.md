@@ -105,6 +105,53 @@ Tried and reverted (v0.5.0, Dec 17):
   - The back thread's busy time stayed the same (~816 ms/s), so the cores it lost hurt more than its own core helped.
 - **Lesson:** this CPU has no spare core. Taking one core away from the rest slows the emulated CPU and the front by more than the back gains. Gains must come from doing less work, not from moving it.
 
+## Cost map from the v0.5.0 session (Dec 17)
+
+Source: the user's session log of December 17 (Ocarina 55–470 s, Mario Kart World 517–2,500 s), the profiler reports in it, and the two games' pipeline cache files read offline.
+
+### Mario Kart World, one frame of a race (~50 ms, ~20 fps)
+
+| Work | Per frame | Cost each |
+| --- | --- | --- |
+| Draws on the back (2,670 draws) | 19 ms | 7.1 µs: buffer updates 1.0, flush work 0.9, stage buffer binds 1.7, image views 0.7, pipeline lookup 0.5, handles 0.4, the rest 1.9 |
+| Engine methods on the back (83,000) | 16 ms | 0.19 µs; 38% of 3D register writes set the value already there |
+| Compute dispatches on the back (160) | 2.6 ms | 16 µs |
+| Command parsing on the front | 25 ms | |
+| Macros on the front | 7 ms | |
+
+The back is busy about 41 ms of the 50 ms; the rest it waits on the front. The front waits on the back for GPU-built lists and macro memory reads. On a Switch 2 all of this runs in the GPU's hardware front end and costs no CPU time.
+
+### Ocarina of Time, Hyrule Field
+
+- **Pipeline building on the GPU thread:** shader translation for pipelines met for the first time, per 10 s: 3.0 s, 0.7, 1.6, 0.7, 0.2, **5.1 s (450 pipelines)**, 1.9, 0.9, 1.3, 0.8, 0.9, 0.8 (131–264 s). Up to half the back thread went to translation. This explains the 67–93 ms frames of that stretch, more than the render-core change did.
+- **Per-draw work** at other times: stage buffer binds up to 9 µs each (303 ms/s), fences 144 ms/s.
+- **RAM:** 95% in use, 750 MB free, 19,000 page faults/s.
+
+### Why pipelines were translated again: the cache files
+
+| | Ocarina | Mario Kart World |
+| --- | --- | --- |
+| Graphics pipelines in the cache | 10,760 | 5,467 |
+| Built for the previous NVIDIA driver (596.x) | 8,375 | 4,319 |
+| Built for the current driver | 2,385 | 1,148 |
+| Distinct shader sets | 4,276 | 2,477 |
+| Old-driver pipelines without vertex layouts in the key | 4,538 | 2,650 |
+
+- **Driver version in the key:** the pipeline key includes the driver version. After the user's driver update no cached pipeline matched. Each one was translated again on the GPU thread the first time the game drew it, while all the old ones were still built at boot and held in RAM for nothing.
+- **Vertex layouts in the key:** the device check that turns off `VK_EXT_vertex_input_dynamic_state` on NVIDIA drivers older than 580.119 reads NVIDIA's version wrongly. It masks the top 3 bits and uses Vulkan's minor-version layout, so every NVIDIA driver from 512 on counts as "older". The vertex layout therefore stays in the key, which nearly doubles the number of pipelines (Ocarina: 4,538 → 8,375).
+
+### Settings changed during the session
+
+- **At 312 s,** in Ocarina, "GPU accuracy" went from Low to High and "GPU fence behavior" from Immediate to Default.
+- **GPU thread split:** High accuracy stops the split ("the accuracy settings need the caches on the front"). It ran on one thread until accuracy was set back to Low at 349 s, and stopped again at 417 s.
+- **Fence behavior:** it stayed at Default for the rest of the session, Mario Kart World included. So the session's Mario Kart World numbers are not a clean comparison with v0.4.9.
+
+### Order of work that follows from the map
+
+1. **Rebuild old-driver pipelines for the current driver at load,** instead of translating them again mid-game (v0.5.2).
+2. **Correct the NVIDIA version check for dynamic vertex input.** This changes the key, so cached keys must be converted at load or the whole cache is translated once more.
+3. **Then the per-draw and per-method costs above,** which no cache fix removes. On this CPU they are the 60 fps wall: 35 ms of back work per Mario Kart World frame.
+
 ## What 60 fps needs on this PC
 
 All three games declare 60 fps. With the back thread at 26–34 ms per frame, 60 fps needs it to do the same frame in ~16 ms. The options, in order of cost:

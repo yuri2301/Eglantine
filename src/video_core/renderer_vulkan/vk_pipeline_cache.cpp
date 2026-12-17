@@ -896,6 +896,17 @@ bool PipelineCache::NullPointerSlotFilled(const ComputePipeline& pipeline) const
     return false;
 }
 
+namespace {
+// EDEN_NX2_RETARGET_DRIVER=0: cached pipelines from another driver version stay unmatched.
+bool RetargetDriverVersionEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("EDEN_NX2_RETARGET_DRIVER");
+        return value == nullptr || value[0] != '0';
+    }();
+    return enabled;
+}
+} // Anonymous namespace
+
 void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading,
                                       const VideoCore::DiskResourceLoadCallback& callback) {
     if (title_id == 0) {
@@ -925,6 +936,8 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
     used_pipelines_saved = std::chrono::steady_clock::now();
     size_t skipped_pipelines = 0;
     size_t queued_graphics = 0;
+    size_t retargeted_pipelines = 0;
+    size_t duplicate_pipelines = 0;
     VideoCommon::CacheUpgrade main_upgrade;
     VideoCommon::CacheUpgrade mesh_upgrade;
     std::unordered_set<u64> boot_graphics; ///< Graphics keys built at boot (loading thread)
@@ -1018,8 +1031,23 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
             return;
         }
 
+        // The key holds the driver version, so after a driver update no cached pipeline
+        // matched: each was translated again on the GPU thread as the game drew it, while the
+        // old ones were still built at boot for nothing (Ocarina's cache held 8,375 pipelines
+        // for the previous NVIDIA driver of 10,760; Mario Kart World's 4,319 of 5,467).
+        // Translation depends on the kind of driver, not its version: the old ones are built
+        // for the current version, and the copies the game made since are skipped.
+        if (key.state.driver_id == dynamic_features.driver_id &&
+            key.state.driver_version != dynamic_features.driver_version &&
+            RetargetDriverVersionEnabled()) {
+            key.state.driver_version = dynamic_features.driver_version;
+            ++retargeted_pipelines;
+        }
         const u64 hash = key.Hash();
-        disk_pipelines.insert(hash);
+        if (!disk_pipelines.insert(hash).second) {
+            ++duplicate_pipelines;
+            return;
+        }
         // Switch 2 titles stutter on pipelines built mid-game, so all of them are built at boot.
         if (!PreloadAllPipelines() && !Settings::CurrentProgramIsSwitch2() &&
             (used_pipelines.empty() ? queued_graphics >= MaxPipelinesWithoutUsedList
@@ -1063,6 +1091,12 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
     }
 
     LOG_INFO(Render_Vulkan, "Total Pipeline Count: {}", state.total);
+    if (retargeted_pipelines != 0 || duplicate_pipelines != 0) {
+        LOG_INFO(Render_Vulkan,
+                 "{} cached graphics pipelines from an earlier driver version built for this one, "
+                 "{} copies skipped",
+                 retargeted_pipelines, duplicate_pipelines);
+    }
     if (skipped_pipelines != 0) {
         LOG_INFO(Render_Vulkan,
                  "{} cached graphics pipelines are built when first needed",
