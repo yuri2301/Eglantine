@@ -400,6 +400,10 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
               "evicting textures, on cards with 10 GB or more (the RTX 3060 has ~11.3 GB).\n"
               "Higher: fewer textures decoded again when you return to an area. Lower: more room "
               "for other programs (recording, browser)."));
+    INSERT(Settings, nx2_pin_gpu_threads, tr("Keep the GPU threads on their own CPU cores"),
+           tr("Pins the two GPU threads to the last two physical cores of the CPU, so Windows does "
+              "not move them around or make them share a core with each other.\nExperimental: "
+              "compare with it off."));
     INSERT(Settings, nx2_high_priority, tr("Run Pitoco at high priority"),
            tr("Raises the emulator's process priority while a game runs, so background programs "
               "take CPU time from it less often.\nExperimental."));

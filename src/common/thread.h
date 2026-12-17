@@ -112,14 +112,10 @@ void SetCurrentThreadToEfficiencyCores();
 void SetCurrentThreadToBackgroundWork();
 void SetCurrentThreadToAllCores();
 
-/// Pitoco's core plan for Windows PCs with 6 or more physical cores of two threads each (the
-/// i5-10400F it is built for). The last physical core, both of its threads, is the render core:
-/// the GPU back thread and the Vulkan worker that records and submits its work run there, and
-/// the emulated CPU cores and the GPU front thread are kept off it. Other CPUs, a process the
-/// user restricted to some cores, or EDEN_NX2_RIG_CORES=0 leave every thread to Windows; both
-/// functions then return false and change nothing.
-bool PinCurrentThreadToRenderCore();
-bool KeepCurrentThreadOffRenderCore();
+/// Pins the calling thread to one physical core (all of its logical processors), counted from
+/// the last core: 0 is the last, 1 the one before it. Windows only; returns false elsewhere or if
+/// the core does not exist.
+bool PinCurrentThreadToPhysicalCoreFromLast(u32 index_from_last);
 
 /// Raises (true) or restores (false) the process priority class. Windows only.
 void SetProcessHighPriority(bool high);

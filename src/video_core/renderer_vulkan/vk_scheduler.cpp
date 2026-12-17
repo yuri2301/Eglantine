@@ -367,10 +367,6 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
     Common::SetCurrentThreadName("VulkanWorker");
     Common::SetCurrentThreadPriority(Common::ThreadPriority::Critical);
     Common::SetCurrentThreadToPerformanceCores();
-    // Beside the GPU back thread, whose recorded work it turns into Vulkan commands.
-    if (Settings::ParallelExecutionActive()) {
-        Common::PinCurrentThreadToRenderCore();
-    }
 
     const auto TryPopQueue{[this](auto& work) -> bool {
         if (work_queue.empty()) {

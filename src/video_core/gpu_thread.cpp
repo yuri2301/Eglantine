@@ -52,9 +52,11 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
         VideoCommon::GpuSplit::MarkGpuThread();
         Common::SetCurrentThreadPriority(Common::ThreadPriority::Critical);
         Common::SetCurrentThreadToPerformanceCores();
-        // The front leaves the render core to the split's back thread (Common::GetRenderCorePlan).
-        if (Settings::CurrentProgramIsSwitch2() && Settings::ParallelExecutionActive()) {
-            Common::KeepCurrentThreadOffRenderCore();
+        // "Keep the GPU threads on their own CPU cores": the front on the last physical core,
+        // the split's back on the one before it.
+        if (Settings::CurrentProgramIsSwitch2() && Settings::ParallelExecutionActive() &&
+            Settings::values.nx2_pin_gpu_threads.GetValue()) {
+            Common::PinCurrentThreadToPhysicalCoreFromLast(0);
         }
         system.RegisterHostThread();
 

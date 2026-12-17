@@ -95,25 +95,25 @@ Already in place:
 - **Ocarina real-time step patch,** and the game thread sleeps instead of holding a core while it waits on the present fence.
 - **Process priority and RAM:** the process runs at high priority with a raised working-set minimum (`SetProcessKeepInRam`), so Windows trims other programs before the game's memory.
 
-New in this build:
+Tried and reverted (v0.5.0, Dec 17):
 
-- **Render core:** on CPUs with six or more physical cores of two threads each (`Common::GetRenderCorePlan`), the last physical core goes to the GPU back thread and the Vulkan worker. The six emulated CPU cores and the GPU front thread stay on the other five.
-  - Without it, Windows often runs the back thread beside a busy emulated core on the same physical core, where each gets roughly 60–70% of the core.
-  - `EDEN_NX2_RIG_CORES=0` turns it off.
-- **Asynchronous presentation by default:** the back thread no longer waits once per frame for the Vulkan worker to drain and for a swapchain image.
-
-Expected effect: the back thread gets 15–30% more throughput. That would bring Mario Kart World from ~42 to ~35 ms and Ocarina's field from ~38 to ~32 ms. This is an estimate and is not measured yet.
+- **Render core:** the GPU back thread and the Vulkan worker got the last physical core; the emulated CPU cores and the GPU front thread were confined to the other five.
+- **Asynchronous presentation by default.**
+- **Result in the user's session:**
+  - Mario Kart World races went from 40–45 ms to 50–54 ms.
+  - In Ocarina's field the present fence wait came back (20–40 ms), with frames of 35–93 ms.
+  - The back thread's busy time stayed the same (~816 ms/s), so the cores it lost hurt more than its own core helped.
+- **Lesson:** this CPU has no spare core. Taking one core away from the rest slows the emulated CPU and the front by more than the back gains. Gains must come from doing less work, not from moving it.
 
 ## What 60 fps needs on this PC
 
 All three games declare 60 fps. With the back thread at 26–34 ms per frame, 60 fps needs it to do the same frame in ~16 ms. The options, in order of cost:
 
-1. **More CPU for the back thread:** this build's render core and asynchronous presentation.
-2. **Cheaper draws on the back:**
+1. **Cheaper draws on the back:**
    - Ocarina: skip re-checking 12 MB storage bindings that had no CPU write since their last bind.
    - Mario Kart World: image views, buffer updates and flush work, about 150 ms/s together.
-3. **Fewer front/back handshakes:** each wait for a GPU-built list empties the back's queue. Earlier attempts that only moved these waits gained nothing (see the waits notes), so the fix must remove the dependency, not the wait.
-4. **Not re-translating unchanged work:** replay command lists the game repeats every frame. Upstream Eglantine has a different route to the same goal: VTX-HLE, a high-level NVN graphics path that maps the game's graphics calls straight to Vulkan.
+2. **Fewer front/back handshakes:** each wait for a GPU-built list empties the back's queue. Earlier attempts that only moved these waits gained nothing (see the waits notes), so the fix must remove the dependency, not the wait.
+3. **Not re-translating unchanged work:** replay command lists the game repeats every frame. Upstream Eglantine has a different route to the same goal: VTX-HLE, a high-level NVN graphics path that maps the game's graphics calls straight to Vulkan.
    - Upstream measured Mario Kart World at about 60 fps with it on a high-end PC.
    - Ocarina ran at about 10 fps with it.
    - It is about 4 MB of code that Pitoco does not have.
