@@ -27,6 +27,11 @@ else()
     set(IS_DEV_BUILD true)
 endif()
 
+# Pitoco releases: 0.<build / 10>.<build % 10> beta, set by the release workflow (build 19 = 0.1.9).
+if (DEFINED ENV{PITOCO_VERSION})
+    set(BUILD_VERSION "$ENV{PITOCO_VERSION} beta")
+endif()
+
 if (NIGHTLY_BUILD)
     set(IS_NIGHTLY_BUILD true)
 else()
@@ -48,9 +53,9 @@ else()
     set(BUILD_FOLLOW_BRANCH "")
 endif()
 if (NIGHTLY_BUILD)
-    set(REPO_NAME "Eglantine Nightly")
+    set(REPO_NAME "Pitoco Nightly")
 else()
-    set(REPO_NAME "Eglantine")
+    set(REPO_NAME "Pitoco")
 endif()
 
 set(BUILD_ID ${GIT_REFSPEC})

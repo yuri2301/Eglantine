@@ -8,5 +8,6 @@ SPDX-License-Identifier: GPL-2.0-or-later
         <file alias="index.theme">icons/index.theme</file>
         <file alias="256x256/eden.png">icons/256x256/eden.png</file>
         <file alias="256x256/eglantine.png">icons/256x256/eden.png</file>
+        <file alias="256x256/pitoco.png">icons/256x256/pitoco.png</file>
     </qresource>
 </RCC>
