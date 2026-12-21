@@ -1040,8 +1040,10 @@ void TextureCache<P>::ReplaceAttachmentFeedbackViews(std::span<ImageViewInOut> v
         const bool current = it->source == image_id && it->source_tick == image.modification_tick &&
                              False(image.flags & (ImageFlagBits::CpuModified | ImageFlagBits::Remapped));
         if (!same_depth_snapshot) {
-            if (!depth_snapshot && current && it->dirty_region) {
-                runtime.CopyImage(shadow, image, std::span{&*it->dirty_region, 1});
+            if (!depth_snapshot && current) {
+                if (it->dirty_region) {
+                    runtime.CopyImage(shadow, image, std::span{&*it->dirty_region, 1});
+                }
             } else {
                 const auto& resolution = Settings::values.resolution_info;
                 const auto copies = MakeShrinkImageCopies(
@@ -1335,6 +1337,11 @@ bool TextureCache<P>::RescaleRenderTargets() {
 template <class P>
 void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
     using namespace VideoCommon::Dirty;
+    const auto& regs = maxwell3d->regs;
+    const auto color_written = [&](size_t index) {
+        const auto& mask = regs.color_mask[regs.color_mask_common ? 0 : index];
+        return is_clear || mask.R || mask.G || mask.B || mask.A;
+    };
     if (is_clear) {
         EndDepthFeedback();
     }
@@ -1352,7 +1359,7 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
         }
         for (u32 mask = rt_active_mask & ((1u << NUM_RT) - 1); mask != 0; mask &= mask - 1) {
             const size_t index = static_cast<size_t>(std::countr_zero(mask));
-            PrepareImage(rt_image_id[index], true,
+            PrepareImage(rt_image_id[index], color_written(index),
                          is_clear && IsFullClear(render_targets.color_buffer_ids[index]), !is_clear);
         }
         if ((rt_active_mask & (1u << NUM_RT)) != 0) {
@@ -1372,7 +1379,8 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
 
     for (size_t index = 0; index < NUM_RT; ++index) {
         ImageViewId& color_buffer_id = render_targets.color_buffer_ids[index];
-        PrepareImageView(color_buffer_id, true, is_clear && IsFullClear(color_buffer_id), !is_clear);
+        PrepareImageView(color_buffer_id, color_written(index),
+                         is_clear && IsFullClear(color_buffer_id), !is_clear);
     }
     const ImageViewId depth_buffer_id = render_targets.depth_buffer_id;
 
