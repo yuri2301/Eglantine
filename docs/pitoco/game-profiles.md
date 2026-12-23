@@ -163,9 +163,30 @@ All three games declare 60 fps. With the back thread at 26–34 ms per frame, 60
 3. **Not re-translating unchanged work:** replay command lists the game repeats every frame. Upstream Eglantine has a different route to the same goal: VTX-HLE, a high-level NVN graphics path that maps the game's graphics calls straight to Vulkan.
    - Upstream measured Mario Kart World at about 60 fps with it on a high-end PC.
    - Ocarina ran at about 10 fps with it.
-   - It is about 4 MB of code that Pitoco does not have.
+   - Pitoco has it since it moved to Eglantine v1.0.1, with v1.1.0's speed work since 0.5.5. See "Mario Kart World on VTX-HLE" below.
 
 Settings that cost the game's CPU time, as they stand in the user's configuration (choices left to the user):
 
 - CPU accuracy **Accurate**: every memory access is bounds-checked, and atomics go through the global exclusive monitor. **Auto**, the default, skips both.
 - "Let CPU Clocks speed up the Switch 2 timer" **on** with CPU Clocks **Boost**: the game's clock runs 1.7× real time.
+
+## Mario Kart World on VTX-HLE (0.5.5)
+
+The user's v0.5.4 session of December 23 ran Mario Kart World on the emulated GPU, with FIFO VSync and CPU accuracy Accurate:
+
+| Stretch of the log | Frame time | Rate |
+| --- | --- | --- |
+| Light scenes (3,269–3,444 s) | 17.0–17.3 ms | ~58 fps |
+| First heavy stretch (2,940–3,244 s) | 36–45 ms | 22–28 fps |
+| Last heavy stretch (3,627–3,837 s) | 42–46 ms | 22–24 fps |
+
+At 3,601 s the game waited 3.6 ms of a 33.4 ms frame for the GPU fence, so the RTX 3060 was not the limit there either.
+
+What 0.5.5 changes for it:
+
+- **Base:** Eglantine v1.1.0. Its VTX-HLE replay skips unchanged mirrors, batches page arming and uploads, reuses uniform snapshots and descriptor lookups, and submits GPU work earlier.
+- **Preset:** the recommended settings for Mario Kart World now include Graphics path **VTX-HLE (NVN)** and CPU accuracy **Auto**, next to Mailbox VSync. They are saved for that game only. Ocarina of Time stays on the emulated GPU.
+- **Shader caches:** the emulated GPU's caches are moved to `emulated_gpu_backup` when a game starts on VTX-HLE, and moved back when it starts on the emulated GPU again. Before, the switch deleted them.
+- **Timer reads:** with CPU Clocks on Boost or Overclock, every read of the guest counter left JIT code, although that setting does not change a Switch 2 game's counter. The read is inlined again.
+
+**Not measured on this PC yet.** Upstream's drives on an unnamed PC, before v1.1.0, averaged between 22 and 49 fps depending on the area. Compare the `nvn last 600 presents` lines of `eglantine_log.txt` with the table above. The first races on VTX-HLE build new pipelines and will stutter.

@@ -50,7 +50,9 @@ struct GamePreset {
 inline const std::map<u64, GamePreset> game_presets{
     {MarioKartWorldProgramId,
      {"Mario Kart World",
-      {{"backend", RendererBackend::Vulkan},
+      {{"graphics_path", GraphicsPath::Hle},
+       {"cpu_accuracy", CpuAccuracy::Auto},
+       {"backend", RendererBackend::Vulkan},
        {"resolution_setup", ResolutionSetup::Res1X},
        {"gpu_accuracy", GpuAccuracy::Low},
        {"use_asynchronous_shaders", true},

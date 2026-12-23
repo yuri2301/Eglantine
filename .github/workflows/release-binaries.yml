@@ -60,9 +60,9 @@ jobs:
         include:
           # This fork only ships Windows builds.
           - platform: windows-x86_64
-            runner: windows-2022
+            runner: windows-2025
           - platform: windows-x86_64-pgo
-            runner: windows-2022
+            runner: windows-2025
             pgo: true
             mingw: true
 
@@ -160,6 +160,17 @@ jobs:
       - name: Set up MSVC
         if: matrix.platform == 'windows-x86_64'
         uses: ilammy/msvc-dev-cmd@v1
+
+      # Eglantine 1.1.0 builds its Windows release with Visual Studio's own clang-cl, not cl.exe.
+      # The runner's standalone LLVM comes first on PATH, so the full path is used.
+      - name: Select clang-cl
+        if: matrix.platform == 'windows-x86_64'
+        shell: pwsh
+        run: |
+          $clang = Join-Path $env:VCINSTALLDIR 'Tools\Llvm\x64\bin\clang-cl.exe'
+          if (-not (Test-Path $clang)) { throw "$clang not found (Visual Studio LLVM component missing)" }
+          & $clang --version
+          "CLANG_CL=$(($clang -replace '\\', '/'))" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
       - name: Install Qt on Windows
         if: matrix.platform == 'windows-x86_64'
@@ -284,6 +295,8 @@ jobs:
           -DENABLE_UPDATE_CHECKER=OFF
           -DUSE_DISCORD_PRESENCE=OFF
           -DYUZU_BUILD_PRESET=cometlake
+          "-DCMAKE_C_COMPILER=$CLANG_CL"
+          "-DCMAKE_CXX_COMPILER=$CLANG_CL"
           -DCMAKE_C_COMPILER_LAUNCHER=sccache
           -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
 

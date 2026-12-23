@@ -326,7 +326,9 @@ bool ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
     config.enable_cycle_counting = !m_uses_wall_clock;
 #if defined(ARCHITECTURE_x86_64)
     if (m_uses_wall_clock && Common::g_wall_clock.IsNative() &&
-        Settings::values.cpu_clock.GetValue() == Settings::CpuClock::Normal &&
+        // CoreTiming::GetClockTicks scales the counter by CPU Clocks for Switch 1 programs only.
+        (Settings::CurrentProgramIsSwitch2() ||
+         Settings::values.cpu_clock.GetValue() == Settings::CpuClock::Normal) &&
         !Settings::values.sync_core_speed.GetValue()) {
         static const bool allow_inline = [] {
             const char* value = std::getenv("EDEN_NX2_INLINE_CNTPCT");

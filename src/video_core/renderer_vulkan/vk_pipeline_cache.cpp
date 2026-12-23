@@ -49,6 +49,7 @@
 #include "shader_recompiler/frontend/maxwell/translate_program.h"
 #include "shader_recompiler/ir_opt/passes.h"
 #include "shader_recompiler/program_header.h"
+#include "video_core/pipeline_cache_files.h"
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/gpu_logging/gpu_logging.h"
@@ -1366,6 +1367,14 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
         }
     }
 
+    // Only the emulated GPU path loads here (RasterizerVulkan::LoadDiskResources).
+    if (const size_t restored = VideoCommon::RestoreEmulatedShaderCaches(
+            Common::FS::GetEdenPath(Common::FS::EdenPath::ShaderDir) /
+            fmt::format("{:016x}", title_id));
+        restored != 0) {
+        LOG_INFO(Render_Vulkan, "Restored {} shader cache files set aside while on VTX-HLE",
+                 restored);
+    }
     const auto base_dir{
         CreatePipelineCacheDir(Common::FS::GetEdenPath(Common::FS::EdenPath::ShaderDir), title_id)};
     if (base_dir.empty()) {

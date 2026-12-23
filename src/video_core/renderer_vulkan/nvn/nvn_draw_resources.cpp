@@ -77,11 +77,58 @@ VideoCommon::NvnCacheTransition VideoCommon::ClearShaderCachesForNvn(
             nvn_files.push_back(it->path());
         }
     }
+    // The emulated GPU's caches take hours of play to build: they are set aside, not deleted.
+    const auto backup_dir = title_dir / EMULATED_CACHE_BACKUP_SUBDIR;
+    const auto set_aside = [&](const fs::path& path) {
+        if (fs::is_directory(path, ec) || ec) {
+            return false;
+        }
+        const auto target = backup_dir / path.lexically_relative(title_dir);
+        std::error_code backup_ec;
+        if (!fs::is_symlink(backup_dir, backup_ec)) {
+            fs::create_directories(target.parent_path(), backup_ec);
+            if (!backup_ec) {
+                fs::rename(path, target, backup_ec);
+                if (!backup_ec) {
+                    return true;
+                }
+            }
+        }
+        return remove_file(path);
+    };
     if (ec || !std::ranges::all_of(nvn_files, remove_file) ||
-        !std::ranges::all_of(legacy_files, remove_file)) {
+        !std::ranges::all_of(legacy_files, set_aside)) {
         return NvnCacheTransition::Failed;
     }
     return NvnCacheTransition::Cleared;
+}
+
+size_t VideoCommon::RestoreEmulatedShaderCaches(const std::filesystem::path& title_dir) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const auto backup_dir = title_dir / EMULATED_CACHE_BACKUP_SUBDIR;
+    if (!fs::is_directory(fs::symlink_status(backup_dir, ec)) || ec) {
+        return 0;
+    }
+    size_t restored = 0;
+    const auto restore = [&](const fs::path& relative) {
+        const auto source = backup_dir / relative;
+        const auto target = title_dir / relative;
+        std::error_code move_ec;
+        if (!fs::is_regular_file(fs::symlink_status(source, move_ec)) ||
+            fs::exists(target, move_ec) || move_ec) {
+            return;
+        }
+        fs::create_directories(target.parent_path(), move_ec);
+        fs::rename(source, target, move_ec);
+        restored += move_ec ? 0 : 1;
+    };
+    restore("opengl.bin");
+    for (const auto name : EMULATED_VULKAN_CACHE_FILES) {
+        restore(name);
+        restore(fs::path{MKW_EMULATED_CACHE_SUBDIR} / name);
+    }
+    return restored;
 }
 
 namespace Vulkan::Nvn {
@@ -266,8 +313,8 @@ void DrawResources::OpenCache(u64 title_id, const std::array<u8, 32>& build_id) 
             ? VideoCommon::ClearShaderCachesForNvn(title_dir, impl.mario_kart_world)
             : VideoCommon::NvnCacheTransition::Unchanged;
     if (transition == VideoCommon::NvnCacheTransition::Cleared) {
-        LOG_INFO(Render_Vulkan, "[nvn] cleared shader caches for {:016x} on the switch from "
-                                "Emulated GPU to VTX-HLE", title_id);
+        LOG_INFO(Render_Vulkan, "[nvn] {:016x} switched from Emulated GPU to VTX-HLE: "
+                                "emulated shader caches set aside, NVN caches start fresh", title_id);
     }
     if (title_id == Settings::MarioKartWorldProgramId && impl.device.IsNvidia() &&
         options.driver_cache_file && !shader_refresh) {

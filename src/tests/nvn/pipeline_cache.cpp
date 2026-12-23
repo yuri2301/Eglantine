@@ -2471,6 +2471,47 @@ TEST_CASE("Async compile: the shader notifier counts queued and running compiles
     REQUIRE(cache.Stats().async_queued == 2);
 }
 
+TEST_CASE("VTX-HLE sets the emulated GPU caches aside and the emulated GPU takes them back",
+          "[nvn][vtxhle][shader-cache-transition]") {
+    using namespace VideoCommon;
+    TempDirectory directory;
+    const auto title = directory.path / "0400c3f00006e000";
+    const auto live = title / MKW_EMULATED_CACHE_SUBDIR;
+    const auto read = [](const std::filesystem::path& path) {
+        std::ifstream file(path);
+        std::string text;
+        std::getline(file, text);
+        return text;
+    };
+    CHECK(RestoreEmulatedShaderCaches(title) == 0);
+    std::filesystem::create_directories(live);
+    std::ofstream(live / "vulkan.mythos.bin") << "first";
+    std::ofstream(live / "vulkan_mesh.mythos.bin") << "mesh";
+    std::ofstream(title / "opengl.bin") << "gl";
+    REQUIRE(ClearShaderCachesForNvn(title, true) == NvnCacheTransition::Cleared);
+    CHECK(std::filesystem::is_empty(live));
+    // The backup is not evidence of a new emulated run.
+    std::ofstream(title / "nvn_pipelines.k1234.bin") << "nvn";
+    REQUIRE(ClearShaderCachesForNvn(title, true) == NvnCacheTransition::Unchanged);
+    CHECK(std::filesystem::exists(title / "nvn_pipelines.k1234.bin"));
+
+    REQUIRE(RestoreEmulatedShaderCaches(title) == 3);
+    CHECK(read(live / "vulkan.mythos.bin") == "first");
+    CHECK(read(live / "vulkan_mesh.mythos.bin") == "mesh");
+    CHECK(read(title / "opengl.bin") == "gl");
+    CHECK(RestoreEmulatedShaderCaches(title) == 0);
+
+    // A second round trip replaces the backup, and a restore never overwrites a live file.
+    std::ofstream(live / "vulkan.mythos.bin") << "second";
+    REQUIRE(ClearShaderCachesForNvn(title, true) == NvnCacheTransition::Cleared);
+    std::ofstream(live / "vulkan.mythos.bin") << "third";
+    CHECK(RestoreEmulatedShaderCaches(title) == 2);
+    CHECK(read(live / "vulkan.mythos.bin") == "third");
+    REQUIRE(ClearShaderCachesForNvn(title, true) == NvnCacheTransition::Cleared);
+    REQUIRE(RestoreEmulatedShaderCaches(title) == 3);
+    CHECK(read(live / "vulkan.mythos.bin") == "third");
+}
+
 TEST_CASE("VTX-HLE clears the title shader caches once after emulated GPU use",
           "[nvn][vtxhle][shader-cache-transition]") {
     using namespace VideoCommon;
