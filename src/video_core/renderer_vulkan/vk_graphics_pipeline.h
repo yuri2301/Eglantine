@@ -191,6 +191,8 @@ public:
     /// Whether any stage may write guest memory or images: storage buffer, global memory or
     /// image stores and atomics (Nx2Perf MacroReadWriterSet; conservative).
     [[nodiscard]] bool Nx2MayWriteMemory() const noexcept;
+    /// The same without counting every task/mesh pipeline as a writer. Known before the build.
+    [[nodiscard]] bool StoresToMemory() const noexcept;
 
     /// Mesh pipeline drawn through the compute emulation (MeshEmulationSetup).
     [[nodiscard]] bool IsEmulatedMesh() const noexcept {

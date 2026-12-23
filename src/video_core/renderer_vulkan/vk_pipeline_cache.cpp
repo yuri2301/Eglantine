@@ -2836,7 +2836,8 @@ GraphicsPipeline* PipelineCache::BuiltPipeline(GraphicsPipeline* pipeline,
         ClearSkippedGeometryIfDrawn(is_indexed);
         return pipeline;
     }
-    if (!use_asynchronous_shaders || pipeline->IsMeshPipeline()) {
+    if (!use_asynchronous_shaders ||
+        (pipeline->IsMeshPipeline() && !CanSkipUnbuiltMeshDraw(*pipeline))) {
         ClearSkippedGeometryIfDrawn(is_indexed);
         return pipeline;
     }
@@ -2895,6 +2896,27 @@ GraphicsPipeline* PipelineCache::BuiltPipeline(GraphicsPipeline* pipeline,
     }
     graphics_miss = "async-build";
     return nullptr;
+}
+
+bool PipelineCache::CanSkipUnbuiltMeshDraw(const GraphicsPipeline& pipeline) noexcept {
+    // Ocarina of Time draws its scenery with task/mesh pipelines, and the driver takes up to 3.6 s
+    // to build one. Waiting stopped the picture for that long whenever a new area or cutscene
+    // brought one in. The scene is redrawn every frame, so its draws are skipped until the
+    // pipeline is built, as they already are while it is translated (CanSkipDraw).
+    // Still waiting: draws the game may read back (memory writes, sample counts), and targets
+    // smaller than a scene, which can be icons or reflection captures that are drawn only once.
+    // EDEN_NX2_MESH_ASYNC=0 waits for every mesh draw again.
+    static const bool mesh_async = [] {
+        const char* value = std::getenv("EDEN_NX2_MESH_ASYNC");
+        return value == nullptr || value[0] != '0';
+    }();
+    constexpr u32 MinSceneWidth = 640;
+    constexpr u32 MinSceneHeight = 360;
+    const auto& regs = maxwell3d->regs;
+    return mesh_async && regs.zeta_enable != 0 && regs.depth_test_enable != 0 &&
+           regs.zpass_pixel_count_enable == 0 && ActiveColorTargetCount(regs) != 0 &&
+           regs.rt[0].width >= MinSceneWidth && regs.rt[0].height >= MinSceneHeight &&
+           !pipeline.StoresToMemory() && texture_cache.ColorTargetWrittenBeforeThisFrame();
 }
 
 bool PipelineCache::CanSkipDraw() noexcept {

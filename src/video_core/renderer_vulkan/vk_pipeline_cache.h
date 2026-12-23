@@ -202,6 +202,7 @@ private:
 
     /// Whether the current draw may be skipped while its pipeline is being built.
     [[nodiscard]] bool CanSkipDraw() noexcept;
+    [[nodiscard]] bool CanSkipUnbuiltMeshDraw(const GraphicsPipeline& pipeline) noexcept;
 
     /// Builds the pipeline of graphics_key, which graphics_cache lacks. Returns false when it is
     /// left translating on a worker or deferred by the build budget (the draw is skipped), true
