@@ -34,6 +34,10 @@ if (ENABLE_UPDATE_CHECKER)
     target_compile_definitions(yuzu-android PUBLIC ENABLE_UPDATE_CHECKER)
 endif()
 
+if (NIGHTLY_BUILD)
+    target_compile_definitions(yuzu-android PRIVATE NIGHTLY_BUILD)
+endif()
+
 set(CPACK_PACKAGE_EXECUTABLES ${CPACK_PACKAGE_EXECUTABLES} yuzu-android)
 
 target_link_options(yuzu-android PRIVATE "-Wl,-Bsymbolic")

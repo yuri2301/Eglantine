@@ -26,8 +26,8 @@
 #include <mutex>
 #include <optional>
 #include <thread>
-#include "common/container/unordered_map.h"
 #include <common/settings.h>
+#include "common/container/unordered_map.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -43,13 +43,12 @@
 
 namespace {
 
-// Avoids name conflict with Windows' CreateEvent macro.
 [[nodiscard]] Kernel::KEvent* CreateKEvent(Service::KernelHelpers::ServiceContext& service_context,
                                            std::string&& name) {
     return service_context.CreateEvent(std::move(name));
 }
 
-} // Anonymous namespace
+}
 
 namespace Service::NIFM {
 
@@ -73,8 +72,6 @@ static u128 MakeUuidFromName(std::string_view name) {
     return {h1, h2};
 }
 
-// A joined room is the emulated network, even in airplane mode. Its sockets only reach room
-// members, and LAN games (e.g. Mario Kart World LAN Play) need their connection request accepted.
 static bool IsNetworkAvailable() {
     if (Network::GetRoomIPv4Address()) {
         return true;
@@ -82,16 +79,14 @@ static bool IsNetworkAvailable() {
     return Network::GetHostIPv4Address().has_value() && !Settings::values.airplane_mode.GetValue();
 }
 
-// This is nn::nifm::RequestState
 enum class RequestState : u32 {
     NotSubmitted = 1,
-    Invalid = 1, ///< The duplicate 1 is intentional; it means both not submitted and error on HW.
+    Invalid = 1,
     OnHold = 2,
     Accepted = 3,
     Blocking = 4,
 };
 
-// This is nn::nifm::NetworkInterfaceType
 enum class NetworkInterfaceType : u32 {
     Invalid = 0,
     WiFi_Ieee80211 = 1,
@@ -106,14 +101,12 @@ enum class InternetConnectionStatus : u8 {
     Connected,
 };
 
-// This is nn::nifm::NetworkProfileType
 enum class NetworkProfileType : u32 {
     User,
     SsidList,
     Temporary,
 };
 
-// This is nn::nifm::IpAddressSetting
 struct IpAddressSetting {
     bool is_automatic{};
     Network::IPv4Address ip_address{};
@@ -122,9 +115,8 @@ struct IpAddressSetting {
 };
 static_assert(sizeof(IpAddressSetting) == 0xD, "IpAddressSetting has incorrect size.");
 
-// Room fake IPs are spread over 192.168.0.0/16, and some room servers give members different /24s.
-// A host /24 mask would then put room members on different subnets, so LAN games ignore each other.
 constexpr Network::IPv4Address RoomSubnetMask{255, 255, 0, 0};
+constexpr std::string_view RoomNetworkName{"Emulator Room"};
 
 static void ApplyRoomAddress(IpAddressSetting& setting) {
     if (const auto room_ip = Network::GetRoomIPv4Address()) {
@@ -133,7 +125,6 @@ static void ApplyRoomAddress(IpAddressSetting& setting) {
     }
 }
 
-// This is nn::nifm::DnsSetting
 struct DnsSetting {
     bool is_automatic{};
     Network::IPv4Address primary_dns{};
@@ -141,21 +132,19 @@ struct DnsSetting {
 };
 static_assert(sizeof(DnsSetting) == 0x9, "DnsSetting has incorrect size.");
 
-// This is nn::nifm::detail::sf::AccessPointData (for >= 19.0.0)
 struct AccessPointDataV3 {
-    u8 ssid_len;     // Length of SSID
-    char ssid[0x20]; // SSID Name (not null-terminated)
-    u8 unk_pad[11];  // Unk
-    u8 strength;     // 0-3 = Signal Strengh Bar
-    u8 pad2[3];      // Unk 3 bytes
-    u8 visible;      // 0 = Hidden, 1 = Shows up in UI
-    u8 has_password; // 0 = Open, 1 = Password Protected
-    u8 uk1;          // Unk
-    u8 is_available; // 0 = Gray, 1 = Connectable
+    u8 ssid_len;
+    char ssid[0x20];
+    u8 unk_pad[11];
+    u8 strength;
+    u8 pad2[3];
+    u8 visible;
+    u8 has_password;
+    u8 uk1;
+    u8 is_available;
 };
 static_assert(sizeof(AccessPointDataV3) == 52, "AccessPointData18 must be 64 bytes");
 
-// This is nn::nifm::AuthenticationSetting
 struct AuthenticationSetting {
     bool is_enabled{};
     std::array<char, 0x20> user{};
@@ -163,7 +152,6 @@ struct AuthenticationSetting {
 };
 static_assert(sizeof(AuthenticationSetting) == 0x41, "AuthenticationSetting has incorrect size.");
 
-// This is nn::nifm::ProxySetting
 struct ProxySetting {
     bool is_enabled{};
     INSERT_PADDING_BYTES(1);
@@ -174,7 +162,6 @@ struct ProxySetting {
 };
 static_assert(sizeof(ProxySetting) == 0xAA, "ProxySetting has incorrect size.");
 
-// This is nn::nifm::IpSettingData
 struct IpSettingData {
     IpAddressSetting ip_address_setting{};
     DnsSetting dns_setting{};
@@ -206,7 +193,6 @@ struct NifmWirelessSettingData {
 static_assert(sizeof(NifmWirelessSettingData) == 0x70,
               "NifmWirelessSettingData has incorrect size.");
 
-// This is nn::nifm::detail::sf::NetworkProfileData
 #pragma pack(push, 1)
 struct SfNetworkProfileData {
     IpSettingData ip_setting_data{};
@@ -222,7 +208,22 @@ struct SfNetworkProfileData {
 #pragma pack(pop)
 static_assert(sizeof(SfNetworkProfileData) == 0x17C, "SfNetworkProfileData has incorrect size.");
 
-// This is nn::nifm::NetworkProfileData
+static void ApplyRoomProfile(SfNetworkProfileData& profile) {
+    ApplyRoomAddress(profile.ip_setting_data.ip_address_setting);
+    profile.ip_setting_data.ip_address_setting.is_automatic = true;
+    profile.ip_setting_data.ip_address_setting.default_gateway = {};
+    profile.ip_setting_data.dns_setting.is_automatic = true;
+    profile.ip_setting_data.dns_setting.primary_dns = {1, 1, 1, 1};
+    profile.ip_setting_data.dns_setting.secondary_dns = {8, 8, 8, 8};
+    profile.ip_setting_data.mtu = 1500;
+    profile.uuid = MakeUuidFromName(RoomNetworkName);
+    profile.profile_type = static_cast<u8>(NetworkProfileType::User);
+    profile.interface_type = static_cast<u8>(NetworkInterfaceType::Ethernet);
+    profile.wireless_setting_data = {};
+    profile.network_name = {};
+    std::copy(RoomNetworkName.begin(), RoomNetworkName.end(), profile.network_name.begin());
+}
+
 #pragma pack(push, 1)
 struct NifmNetworkProfileData {
     u128 uuid{};
@@ -236,7 +237,8 @@ struct NifmNetworkProfileData {
     IpSettingData ip_setting_data{};
 };
 #pragma pack(pop)
-static_assert(sizeof(NifmNetworkProfileData) == 0x18E, "NifmNetworkProfileData has incorrect size.");
+static_assert(sizeof(NifmNetworkProfileData) == 0x18E,
+              "NifmNetworkProfileData has incorrect size.");
 
 struct PendingProfile {
     std::array<char, 0x21> ssid{};
@@ -341,7 +343,6 @@ private:
             g_last_scan_results = scan_results;
         }
 
-        // choose result code
         const bool ok = !scan_results.empty();
         Finish(ok ? ResultSuccess : ResultPendingConnection);
     }
@@ -391,7 +392,7 @@ public:
             {23, nullptr, "SetKeptInSleep"},
             {24, nullptr, "RegisterSocketDescriptor"},
             {25, nullptr, "UnregisterSocketDescriptor"},
-            {26, nullptr, "GetNetworkAccessStatus"}, //21.0.0+
+            {26, nullptr, "GetNetworkAccessStatus"},
         };
         RegisterHandlers(functions);
 
@@ -546,7 +547,7 @@ void IGeneralService::GetClientId(HLERequestContext& ctx) {
 
     IPC::ResponseBuilder rb{ctx, 4};
     rb.Push(ResultSuccess);
-    rb.Push<u64>(client_id); // Client ID needs to be non zero otherwise it's considered invalid
+    rb.Push<u64>(client_id);
 }
 
 void IGeneralService::CreateScanRequest(HLERequestContext& ctx) {
@@ -593,29 +594,17 @@ void IGeneralService::GetCurrentNetworkProfile(HLERequestContext& ctx) {
 
         std::strncpy(profile.network_name.data(), st.ssid, sizeof(profile.network_name) - 1);
 
-        if (auto room_member = Network::GetRoomMember().lock()) {
-            ApplyRoomAddress(profile.ip_setting_data.ip_address_setting);
-            profile.ip_setting_data.dns_setting.secondary_dns = {8, 8, 8, 8};
+        if (Network::GetRoomIPv4Address()) {
+            ApplyRoomProfile(profile);
         }
 
-        if (st.via_wifi) {
+        if (st.via_wifi && !Network::GetRoomIPv4Address()) {
             profile.wireless_setting_data.ssid_length = static_cast<u8>(std::strlen(st.ssid));
             std::memcpy(profile.wireless_setting_data.ssid.data(), st.ssid,
                         profile.wireless_setting_data.ssid_length);
         }
     } else if (Network::GetRoomIPv4Address()) {
-        // The selected adapter is missing, but the room still works and IsNetworkAvailable
-        // reports it, so describe the room as a wired network
-        profile.ip_setting_data.ip_address_setting.is_automatic = true;
-        ApplyRoomAddress(profile.ip_setting_data.ip_address_setting);
-
-        profile.ip_setting_data.dns_setting.is_automatic = true;
-        profile.ip_setting_data.dns_setting.primary_dns = {1, 1, 1, 1};
-        profile.ip_setting_data.dns_setting.secondary_dns = {8, 8, 8, 8};
-
-        profile.uuid = MakeUuidFromName(st.ssid);
-        profile.profile_type = static_cast<u8>(NetworkProfileType::User);
-        profile.interface_type = static_cast<u8>(NetworkInterfaceType::Ethernet);
+        ApplyRoomProfile(profile);
     }
 
     ctx.WriteBuffer(profile);
@@ -633,7 +622,17 @@ void IGeneralService::EnumerateNetworkInterfaces(HLERequestContext& ctx) {
     const auto room_ip = Network::GetRoomIPv4Address();
     constexpr size_t kEntry = 0x3F0;
 
-    std::vector<u8> blob(adapters.size() * kEntry, 0);
+    const size_t interface_count = adapters.empty() && room_ip ? 1 : adapters.size();
+    std::vector<u8> blob(interface_count * kEntry, 0);
+
+    if (adapters.empty() && room_ip) {
+        u8* const base = blob.data();
+        *reinterpret_cast<u32*>(base + 0x0) = 2u;
+        *reinterpret_cast<u32*>(base + 0x4) = 1u;
+        std::memcpy(base + 0x18, room_ip->data(), room_ip->size());
+        std::memcpy(base + 0x1C, RoomSubnetMask.data(), RoomSubnetMask.size());
+        std::memcpy(base + 0x2E0, RoomNetworkName.data(), RoomNetworkName.size());
+    }
 
     for (size_t i = 0; i < adapters.size(); ++i) {
         const auto& host = adapters[i];
@@ -646,8 +645,6 @@ void IGeneralService::EnumerateNetworkInterfaces(HLERequestContext& ctx) {
         *reinterpret_cast<in_addr*>(base + 0x1C) = host.subnet_mask;
         *reinterpret_cast<in_addr*>(base + 0x20) = host.gateway;
 
-        // The room traffic goes through the selected adapter, so report it like the other calls.
-        // Without a selected adapter, the first one stands for the room.
         if (room_ip && (selected ? host.name == selected->name : i == 0)) {
             std::memcpy(base + 0x18, room_ip->data(), room_ip->size());
             std::memcpy(base + 0x1C, RoomSubnetMask.data(), RoomSubnetMask.size());
@@ -664,13 +661,14 @@ void IGeneralService::EnumerateNetworkInterfaces(HLERequestContext& ctx) {
 
     IPC::ResponseBuilder rb{ctx, 3};
     rb.Push(ResultSuccess);
-    rb.Push<u32>(static_cast<u32>(adapters.size()));
+    rb.Push<u32>(static_cast<u32>(interface_count));
 }
 
 void IGeneralService::EnumerateNetworkProfiles(HLERequestContext& ctx) {
     const auto adapter = Network::GetSelectedNetworkInterface();
+    const bool room_active = Network::GetRoomIPv4Address().has_value();
 
-    if (!adapter) {
+    if (!adapter && !room_active) {
         IPC::ResponseBuilder rb{ctx, 3};
         rb.Push(ResultSuccess);
         rb.Push(0);
@@ -682,7 +680,7 @@ void IGeneralService::EnumerateNetworkProfiles(HLERequestContext& ctx) {
     std::vector<u128> uuids;
     uuids.reserve(count);
 
-    uuids.push_back(MakeUuidFromName(adapter.value().name));
+    uuids.push_back(MakeUuidFromName(room_active ? RoomNetworkName : adapter->name));
 
     const size_t guest_sz = ctx.GetWriteBufferSize();
     if (guest_sz && uuids.size()) {
@@ -706,8 +704,14 @@ void IGeneralService::GetNetworkProfile(HLERequestContext& ctx) {
     const auto net_iface = Network::GetSelectedNetworkInterface();
 
     SfNetworkProfileData profile = [&] {
-        if (!net_iface) {
+        if (!net_iface && !Network::GetRoomIPv4Address()) {
             return SfNetworkProfileData{};
+        }
+
+        if (!net_iface) {
+            SfNetworkProfileData room_profile{};
+            ApplyRoomProfile(room_profile);
+            return room_profile;
         }
 
         const auto& net_state = Network::EmuNetState::Get();
@@ -719,7 +723,7 @@ void IGeneralService::GetNetworkProfile(HLERequestContext& ctx) {
         SfWirelessSettingData wifi{};
         wifi.ssid_length =
             static_cast<u8>(std::min<size_t>(std::strlen(net_state.ssid), net_name.size()));
-        wifi.is_secured = !net_state.secure; // somehow reversed
+        wifi.is_secured = !net_state.secure;
         wifi.passphrase = {"password"};
         std::memcpy(wifi.ssid.data(), net_state.ssid, wifi.ssid_length);
 
@@ -752,7 +756,9 @@ void IGeneralService::GetNetworkProfile(HLERequestContext& ctx) {
             .wireless_setting_data{wifi}};
     }();
 
-    ApplyRoomAddress(profile.ip_setting_data.ip_address_setting);
+    if (Network::GetRoomIPv4Address()) {
+        ApplyRoomProfile(profile);
+    }
 
     ctx.WriteBuffer(profile);
 
@@ -816,7 +822,7 @@ void IGeneralService::GetScanDataV2(HLERequestContext& ctx) {
     rows.resize(rows_copy);
 
     auto to_bars = [](u8 q) {
-        return static_cast<u8>((q + 16) / 33); // quick maths
+        return static_cast<u8>((q + 16) / 33);
     };
 
     for (std::size_t i = 0; i < rows_copy; ++i) {
@@ -857,7 +863,7 @@ void IGeneralService::GetScanDataV3(HLERequestContext& ctx) {
     rows.resize(rows_copy);
 
     auto to_bars = [](u8 q) {
-        return static_cast<u8>((q + 16) / 33); // quick maths
+        return static_cast<u8>((q + 16) / 33);
     };
 
     for (std::size_t i = 0; i < rows_copy; ++i) {
@@ -936,7 +942,7 @@ void IGeneralService::GetCurrentIpConfigInfo(HLERequestContext& ctx) {
         info.dns.secondary_dns = {8, 8, 8, 8};
     }
 
-    if (auto room_member = Network::GetRoomMember().lock()) {
+    if (Network::GetRoomIPv4Address()) {
         ApplyRoomAddress(info.ip);
         info.dns.is_automatic = true;
         info.dns.primary_dns = {1, 1, 1, 1};
@@ -970,13 +976,17 @@ void IGeneralService::GetInternetConnectionStatus(HLERequestContext& ctx) {
 
     const auto& st = Network::EmuNetState::Get();
     struct Output {
-        u8 type; // 1 Wi-Fi, 2 Ethernet
-        u8 bars; // 0-3
+        u8 type;
+        u8 bars;
         InternetConnectionStatus state;
     };
     Output out{};
 
-    if (!st.connected) {
+    if (Network::GetRoomIPv4Address()) {
+        out.type = 2;
+        out.bars = 3;
+        out.state = InternetConnectionStatus::Connected;
+    } else if (!st.connected) {
         out.type = 1;
         out.bars = 0;
         out.state = InternetConnectionStatus::ConnectingUnknown1;
@@ -1005,7 +1015,7 @@ void IGeneralService::IsEthernetCommunicationEnabled(HLERequestContext& ctx) {
 
     IPC::ResponseBuilder rb{ctx, 3};
     rb.Push(ResultSuccess);
-    if (Network::GetHostIPv4Address().has_value() && !Settings::values.airplane_mode.GetValue()) {
+    if (IsNetworkAvailable()) {
         rb.Push<u8>(1);
     } else {
         rb.Push<u8>(0);
@@ -1047,7 +1057,6 @@ void IGeneralService::GetSsidListVersion(HLERequestContext& ctx) {
 void IGeneralService::ConfirmSystemAvailability(HLERequestContext& ctx) {
     LOG_DEBUG(Service_NIFM, "(STUBBED) called.");
 
-    // TODO (jarrodnorwell)
 
     IPC::ResponseBuilder rb{ctx, 2};
     rb.Push(ResultSuccess);
@@ -1056,7 +1065,6 @@ void IGeneralService::ConfirmSystemAvailability(HLERequestContext& ctx) {
 void IGeneralService::SetBackgroundRequestEnabled(HLERequestContext& ctx) {
     LOG_WARNING(Service_NIFM, "(STUBBED) called.");
 
-    // TODO (jarrodnorwell)
 
     IPC::ResponseBuilder rb{ctx, 2};
     rb.Push(ResultSuccess);
@@ -1069,7 +1077,7 @@ void IGeneralService::GetCurrentAccessPoint(HLERequestContext& ctx) {
 
     AccessPointDataV3 access_point_info{};
 
-    if (st.connected && st.via_wifi) {
+    if (!Network::GetRoomIPv4Address() && st.connected && st.via_wifi) {
         access_point_info.ssid_len = static_cast<u8>(std::strlen(st.ssid));
         access_point_info.strength = st.bars;
         access_point_info.visible = 1;
@@ -1119,8 +1127,8 @@ IGeneralService::IGeneralService(Core::System& system_)
         {30, nullptr, "SetEthernetCommunicationEnabledForTest"},
         {31, nullptr, "GetTelemetorySystemEventReadableHandle"},
         {32, nullptr, "GetTelemetryInfo"},
-        {33, &IGeneralService::ConfirmSystemAvailability, "ConfirmSystemAvailability"}, // 2.0.0+
-        {34, &IGeneralService::SetBackgroundRequestEnabled, "SetBackgroundRequestEnabled"}, // 4.0.0+
+        {33, &IGeneralService::ConfirmSystemAvailability, "ConfirmSystemAvailability"},
+        {34, &IGeneralService::SetBackgroundRequestEnabled, "SetBackgroundRequestEnabled"},
         {35, &IGeneralService::GetScanDataV2, "GetScanData"},
         {36, &IGeneralService::GetCurrentAccessPoint, "GetCurrentAccessPoint"},
         {37, nullptr, "Shutdown"},
@@ -1130,13 +1138,13 @@ IGeneralService::IGeneralService(Core::System& system_)
         {41, nullptr, "GetAcceptableNetworkTypeFlag"},
         {42, nullptr, "NotifyConnectionStateChanged"},
         {43, nullptr, "SetWowlDelayedWakeTime"},
-        {44, nullptr, "IsWiredConnectionAvailable"}, // 18.0.0+
-        {45, nullptr, "IsNetworkEmulationFeatureEnabled"}, // 18.0.0+
-        {46, nullptr, "SelectActiveNetworkEmulationProfileIdForDebug"}, // 18.0.0+
-        {47, &IGeneralService::GetScanDataV3, "GetScanData"}, // 19.0.0+
-        {50, nullptr, "IsRewriteFeatureEnabled"}, // 18.0.0+
-        {51, nullptr, "CreateRewriteRule"}, // 18.0.0+
-        {52, nullptr, "DestroyRewriteRule"} // 18.0.0+
+        {44, nullptr, "IsWiredConnectionAvailable"},
+        {45, nullptr, "IsNetworkEmulationFeatureEnabled"},
+        {46, nullptr, "SelectActiveNetworkEmulationProfileIdForDebug"},
+        {47, &IGeneralService::GetScanDataV3, "GetScanData"},
+        {50, nullptr, "IsRewriteFeatureEnabled"},
+        {51, nullptr, "CreateRewriteRule"},
+        {52, nullptr, "DestroyRewriteRule"}
     };
     // clang-format on
 
@@ -1177,10 +1185,13 @@ private:
 void LoopProcess(Core::System& system) {
     auto server_manager = std::make_unique<ServerManager>(system);
 
-    server_manager->RegisterNamedService("nifm:a", std::make_shared<NetworkInterface>("nifm:a", system), 2);
-    server_manager->RegisterNamedService("nifm:s", std::make_shared<NetworkInterface>("nifm:s", system), 16);
-    server_manager->RegisterNamedService("nifm:u", std::make_shared<NetworkInterface>("nifm:u", system), 5);
+    server_manager->RegisterNamedService("nifm:a",
+                                         std::make_shared<NetworkInterface>("nifm:a", system), 2);
+    server_manager->RegisterNamedService("nifm:s",
+                                         std::make_shared<NetworkInterface>("nifm:s", system), 16);
+    server_manager->RegisterNamedService("nifm:u",
+                                         std::make_shared<NetworkInterface>("nifm:u", system), 5);
     ServerManager::RunServer(std::move(server_manager));
 }
 
-} // namespace Service::NIFM
+}

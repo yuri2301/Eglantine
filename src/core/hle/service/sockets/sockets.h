@@ -26,8 +26,11 @@ enum class Errno : u32 {
     INVAL = 22,
     MFILE = 24,
     PIPE = 32,
+    ACCES = 13,
     DOM = 33,
     MSGSIZE = 90,
+    NETDOWN = 100,
+    NETUNREACH = 101,
     OPNOTSUPP = 95,
     AFNOSUPPORT = 97,
     CONNABORTED = 103,
@@ -35,6 +38,7 @@ enum class Errno : u32 {
     NOTCONN = 107,
     TIMEDOUT = 110,
     CONNREFUSED = 111,
+    HOSTUNREACH = 113,
     INPROGRESS = 115,
     ISCONN = 106,
 };
@@ -54,7 +58,7 @@ enum class GetAddrInfoError : s32 {
     SYSTEM = 11,
     BADHINTS = 12,
     PROTOCOL = 13,
-    OVERFLOW_ = 14, // avoid name collision with Windows macro
+    OVERFLOW_ = 14,
     OTHER = 15,
 };
 
@@ -76,10 +80,8 @@ enum class Protocol : u32 {
     ICMP = 1,
     TCP = 6,
     UDP = 17,
-    //
     IPV6 = 41,
     RAW = 255,
-    //
     HOPOPTS = 0,
     IGMP = 2,
     GGP = 3,
@@ -110,7 +112,6 @@ enum class Protocol : u32 {
     NSP = 31,
     INP = 32,
     DCCP = 33,
-    //3PC = 34,
     IDPR = 35,
     XTP = 36,
     DDP = 37,
@@ -192,11 +193,12 @@ enum class Protocol : u32 {
 enum class SocketLevel : u32 {
     IP = 0,
     TCP = 6,
-    SOCKET = 0xffff, // i.e. SOL_SOCKET
+    SOCKET = 0xffff,
 };
 
 enum class OptName : u32 {
     REUSEADDR = 0x4,
+    REUSEPORT = 0x200,
     KEEPALIVE = 0x8,
     BROADCAST = 0x20,
     LINGER = 0x80,
@@ -204,15 +206,14 @@ enum class OptName : u32 {
     RCVBUF = 0x1002,
     SNDTIMEO = 0x1005,
     RCVTIMEO = 0x1006,
-    ERROR_ = 0x1007,   // avoid name collision with Windows macro
-    NOSIGPIPE = 0x800, // at least according to libnx
+    ERROR_ = 0x1007,
+    NOSIGPIPE = 0x800,
     ACCEPTFILTER = 0x1000,
     BINTIME = 0x2000,
     NO_OFFLOAD = 0x4000,
     NO_DDP = 0x8000,
 };
 
-/// Option names at SocketLevel::TCP.
 enum class TcpOptName : u32 {
     NODELAY = 0x1,
 };
@@ -238,7 +239,6 @@ struct SockAddrIn {
 static_assert(sizeof(SockAddrIn) == 0x100);
 
 enum class PollEvents : u16 {
-    // Using Pascal case because IN is a macro on Windows.
     In = 1 << 0,
     Pri = 1 << 1,
     Out = 1 << 2,
@@ -265,4 +265,4 @@ struct Linger {
 
 void LoopProcess(Core::System& system);
 
-} // namespace Service::Sockets
+}

@@ -61,7 +61,7 @@ public:
 
     std::pair<s32, Errno> Send(std::span<const u8> message, int flags) override;
 
-    void SendPacket(ProxyPacket& packet);
+    bool SendPacket(ProxyPacket& packet);
 
     std::pair<s32, Errno> SendTo(u32 flags, std::span<const u8> message,
                                  const SockAddrIn* addr) override;
@@ -69,6 +69,8 @@ public:
     Errno SetLinger(bool enable, u32 linger) override;
 
     Errno SetReuseAddr(bool enable) override;
+
+    Errno SetReusePort(bool enable) override;
 
     Errno SetBroadcast(bool enable) override;
 
@@ -98,30 +100,29 @@ public:
     bool IsOpened() const override;
 
 private:
-    /// Expects packets_mutex to be held
     bool MatchesPacket(const ProxyPacket& packet) const;
 
-    /// Takes the front packet as RecvFrom does, waiting for one as the socket's mode has it unless
-    /// flags holds FLAG_MSG_DONTWAIT
     std::pair<s32, Errno> Receive(int flags, std::span<u8> message, SockAddrIn* addr,
                                   u32& msg_flags);
 
     bool broadcast = false;
     bool reuse_addr = false;
+    bool reuse_port = false;
     bool no_delay = false;
     bool closed = false;
     u32 send_timeout = 0;
     u32 receive_timeout = 0;
     bool is_bound = false;
     SockAddrIn local_endpoint{};
+    std::optional<SockAddrIn> peer_endpoint;
     bool blocking = true;
     std::queue<ProxyPacket> received_packets;
-    std::size_t front_read_offset = 0; ///< Bytes of the front TCP packet that were already read
+    std::size_t front_read_offset = 0;
     Protocol protocol{};
-    Type socket_type{}; ///< Stream checks use the type, since protocol 0 means the default protocol
+    Type socket_type{};
 
     std::mutex packets_mutex;
     std::condition_variable packets_cv;
 };
 
-} // namespace Network
+}
