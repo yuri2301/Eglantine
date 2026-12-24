@@ -189,4 +189,6 @@ What 0.5.5 changes for it:
 - **Shader caches:** the emulated GPU's caches are moved to `emulated_gpu_backup` when a game starts on VTX-HLE, and moved back when it starts on the emulated GPU again. Before, the switch deleted them.
 - **Timer reads:** with CPU Clocks on Boost or Overclock, every read of the guest counter left JIT code, although that setting does not change a Switch 2 game's counter. The read is inlined again.
 
-**Not measured on this PC yet.** Upstream's drives on an unnamed PC, before v1.1.0, averaged between 22 and 49 fps depending on the area. Compare the `nvn last 600 presents` lines of `eglantine_log.txt` with the table above. The first races on VTX-HLE build new pipelines and will stutter.
+**Shader freezes (0.5.5, second test build).** Upstream excludes Mario Kart World from the rule that skips a draw while its pipeline builds, so each new pipeline stopped the whole game: 283 blocking builds over 50 ms and no skipped draw in the 66-minute session of December 23. Pitoco applies the same rule as in other games. An object can appear a moment late the first time it is seen. Draws into one-off targets, full-screen passes and draws that store to memory still wait. Turning off **Use asynchronous shader building** brings the old behaviour back.
+
+Upstream's drives on an unnamed PC, before v1.1.0, averaged between 22 and 49 fps depending on the area. Compare the `nvn last 600 presents` lines of `eglantine_log.txt` with the table above. The first races on VTX-HLE build new pipelines and will stutter.

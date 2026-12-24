@@ -2495,7 +2495,7 @@ std::shared_ptr<GraphicsPipeline> DrawContext::ResolvePipeline(u32 mode, u32 ele
         }
         targets_per_frame = all_ok && has_target;
     }
-    const bool may_skip = !impl.mario_kart_world && targets_per_frame &&
+    const bool may_skip = targets_per_frame &&
                           MaySkipUnbuiltDraw(StoresGlobalMemory(request),
                                              depth_target.texture != nullptr, element_count);
     std::shared_ptr<GraphicsPipeline> result =
