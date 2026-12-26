@@ -143,6 +143,9 @@ private:
     s32 level_peak{};
     std::atomic<s32> level_guest_peak{};
     u64 level_frames{};
+    /// Output played, and how much of it had no sound from the game ready, since the last report.
+    u64 gap_window_frames{};
+    u64 gap_frames{};
     std::atomic<u32> queued_buffers{};
     u32 max_queue_size{};
     std::mutex sample_count_lock;

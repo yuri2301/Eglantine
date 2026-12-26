@@ -34,6 +34,7 @@ void SetConflictingPreferences(Settings::Values& settings, bool per_game) {
     set(settings.vsync_mode, Settings::VSyncMode::Immediate);
     set(settings.scaling_filter, Settings::ScalingFilter::NearestNeighbor);
     set(settings.anti_aliasing, Settings::AntiAliasing::Smaa);
+    set(settings.cpu_accuracy, Settings::CpuAccuracy::Accurate);
 }
 
 void CheckPreset(const Settings::Values& settings, u64 program_id) {
@@ -49,6 +50,7 @@ void CheckPreset(const Settings::Values& settings, u64 program_id) {
     CHECK(settings.use_docked_mode.GetValue() == Settings::ConsoleMode::Docked);
     CHECK(settings.scaling_filter.GetValue() == Settings::ScalingFilter::ScaleForce);
     CHECK(settings.anti_aliasing.GetValue() == Settings::AntiAliasing::Fxaa);
+    CHECK(settings.cpu_accuracy.GetValue() == Settings::CpuAccuracy::Auto);
 }
 
 void CheckPreferences(const Settings::Values& settings, bool global = false) {

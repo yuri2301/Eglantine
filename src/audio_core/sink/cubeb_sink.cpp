@@ -99,12 +99,24 @@ public:
         if (!device_lost) {
             return;
         }
+        if (now < next_open) {
+            return;
+        }
         CloseBackend();
         device_lost = false;
         if (!OpenBackend()) {
             device_lost = true;
+            // A PC without a usable microphone fails every time. Each try makes the system's audio
+            // service open a device while the game's sound plays, so space them out. Output is
+            // still retried every second.
+            if (type == StreamType::In) {
+                open_delay = (std::min)(open_delay * 2, std::chrono::seconds{60});
+                next_open = now + open_delay;
+            }
             return;
         }
+        open_delay = std::chrono::seconds{1};
+        next_open = {};
         if (!paused) {
             StartBackend();
         }
@@ -232,6 +244,8 @@ private:
     std::atomic<bool> device_lost{};
     std::atomic<Clock::duration::rep> last_callback{};
     u32 stalled_checks{};
+    std::chrono::seconds open_delay{1};
+    Clock::time_point next_open{};
     bool finalized{};
 #ifdef _WIN32
     HRESULT com_init_result{};

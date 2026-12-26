@@ -72,6 +72,26 @@ TEST_CASE("NX2 Ocarina delta follows the measured frame time", "[core][nx2_oot_t
         REQUIRE(delta.Update(now) == 1.0f);
     }
 
+    SECTION("A freeze under two seconds isn't fast-forwarded afterwards") {
+        for (const auto freeze : {150ms, 800ms, 1900ms}) {
+            Run(delta, now, 16'666'666ns, 240);
+            now += freeze;
+            float skipped = delta.Update(now) - 1.0f;
+            REQUIRE(skipped <= 0.3f);
+            for (int i = 0; i < 120; ++i) {
+                now += 16'666'666ns;
+                skipped += delta.Update(now) - 1.0f;
+            }
+            // At most a few frames of catching up in total, however long the freeze was.
+            REQUIRE(skipped <= 2.5f);
+        }
+    }
+
+    SECTION("A drop from 60 to 20 fps settles at real time within a second") {
+        Run(delta, now, 16'666'666ns, 240);
+        REQUIRE(Run(delta, now, 50ms, 20) == Catch::Approx(3.0f).margin(0.2f));
+    }
+
     SECTION("A stall at low fps keeps the low fps rate, it does not skip ahead") {
         const float slow = Run(delta, now, 90'909'091ns, 120);
         now += 10s;

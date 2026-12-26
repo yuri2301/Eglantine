@@ -192,3 +192,25 @@ What 0.5.5 changes for it:
 **Shader freezes (0.5.5, second test build).** Upstream excludes Mario Kart World from the rule that skips a draw while its pipeline builds, so each new pipeline stopped the whole game: 283 blocking builds over 50 ms and no skipped draw in the 66-minute session of December 23. Pitoco applies the same rule as in other games. An object can appear a moment late the first time it is seen. Draws into one-off targets, full-screen passes and draws that store to memory still wait. Turning off **Use asynchronous shader building** brings the old behaviour back.
 
 Upstream's drives on an unnamed PC, before v1.1.0, averaged between 22 and 49 fps depending on the area. Compare the `nvn last 600 presents` lines of `eglantine_log.txt` with the table above. The first races on VTX-HLE build new pipelines and will stutter.
+
+## Ocarina of Time (0.5.5, third test build)
+
+The user's session of December 26 ran about four hours on the emulated GPU with the first 0.5.5 test build: 69% of the 10 s windows at 55 fps or more, 18% under 35 fps. The user reported moments where the picture sped up after a freeze and the sound didn't keep up, and low rates around Hyrule Field and Hyrule Market.
+
+| Windows (600 presents) | Frame | Wait for the frame's fence |
+| --- | --- | --- |
+| Full speed (787) | 16.7 ms | 3.3 ms |
+| 33–40 fps (136) | 27.4 ms | 17.0 ms |
+| Under 33 fps (168) | 33.6 ms | 21.3 ms |
+
+The fence wait covers both the GPU threads on the CPU and the RTX 3060. This log can't separate them.
+
+What changes:
+
+- **No fast-forward after a freeze:** the real-time step patch averaged a freeze of up to 2 s into the frame time, so the game then ran at several times its speed until the lost time was made up. One frame can now raise the average only a little. A lasting low frame rate still runs in real time.
+- **Scenery freezes:** seven waits for task/mesh pipelines took 11.3 s of the session, the longest 4.8 s and 4.1 s. Ocarina now also skips such a draw without a depth test or into a target it hasn't drawn before. Scenery can appear a moment late, and a one-off capture could miss it. Draws that still wait now say why in the log.
+- **Microphone retries:** the game opens a microphone, and on this PC opening it failed about once a second, 13,800 times. Retries now back off to once a minute. Output still retries every second.
+- **Pipelines kept on a 16 GB PC:** the limit that keeps unused pipelines asked for 16 GiB, and Windows reports slightly less. 493 of the 640 pipelines built during play had been built before and thrown away. When memory is low they are still all dropped.
+- **From upstream's nightly:** semaphore waits settle without emptying the GPU thread's queue (`584e6c62f1`, `620731c6ae`), and an attachment that a draw also samples is copied only where it changed (`ea3771743c`).
+- **Preset:** CPU accuracy **Auto**.
+- **Log:** a line reports when the game's sound wasn't ready in time.

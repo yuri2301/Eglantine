@@ -1816,8 +1816,11 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
         const u32 num_rt{static_cast<u32>(NumAttachments(key.state))};
         const bool mesh{IsMeshPipeline()};
         const bool indirect{elem_count == 0 && !mesh};
+        const bool depth_test{regs.depth_test_enable != 0};
+        const bool counted{regs.zpass_pixel_count_enable != 0};
+        const bool stores{StoresToMemory()};
         scheduler.Record([this, rt0_addr, rt0_w, rt0_h, elem_count, inst_count, is_indexed,
-                          indirect, zeta, num_rt, mesh](vk::CommandBuffer) {
+                          indirect, zeta, num_rt, mesh, depth_test, counted, stores](vk::CommandBuffer) {
             const auto begin = std::chrono::steady_clock::now();
             RunBuild();
             {
@@ -1826,9 +1829,11 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
                                    [this] { return is_built.load(std::memory_order::relaxed); });
             }
             const std::string details = fmt::format(
-                " (rt0={:#x} {}x{} elems={} inst={} {}{} zeta={} rts={}{})", rt0_addr, rt0_w,
+                " (rt0={:#x} {}x{} elems={} inst={} {}{} zeta={} rts={}{}{}{}{})", rt0_addr, rt0_w,
                 rt0_h, elem_count, inst_count, is_indexed ? "indexed" : "array",
-                indirect ? "-indirect" : "", zeta, num_rt, mesh ? " mesh" : "");
+                indirect ? "-indirect" : "", zeta, num_rt, mesh ? " mesh" : "",
+                depth_test ? "" : " no-depth-test", counted ? " counted" : "",
+                stores ? " stores" : "");
             ReportPipelineBuildWait("Graphics", key.Hash(), begin, details);
         });
     }

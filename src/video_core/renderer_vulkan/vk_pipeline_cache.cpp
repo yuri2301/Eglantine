@@ -2308,7 +2308,8 @@ void PipelineCache::EvictUnusedPipelines() {
 #else
         constexpr u64 EstimatedBytesPerPipeline = 512 * 1024;
         const u64 ram = Common::GetMemInfo().TotalPhysicalMemory;
-        if (ram < (u64{16} << 30) || !Common::EnvGate("EDEN_NX2_PIPELINE_BUDGET")) {
+        // Windows reports a 16 GB PC as slightly less than 16 GiB.
+        if (ram < (u64{15} << 30) || !Common::EnvGate("EDEN_NX2_PIPELINE_BUDGET")) {
             return 0;
         }
         return static_cast<size_t>(std::min<u64>(ram / 16, u64{2} << 30) /
@@ -2704,12 +2705,14 @@ GraphicsPipeline* PipelineCache::BuiltPipeline(GraphicsPipeline* pipeline,
         ClearSkippedGeometryIfDrawn(is_indexed);
         return pipeline;
     }
+    const bool is_mesh = pipeline->IsMeshPipeline();
     if (frame_count == 0 || !use_asynchronous_shaders ||
-        (pipeline->IsMeshPipeline() && !CanSkipUnbuiltMeshDraw(*pipeline))) {
+        (is_mesh && !CanSkipUnbuiltMeshDraw(*pipeline))) {
         ClearSkippedGeometryIfDrawn(is_indexed);
         return pipeline;
     }
-    if (maxwell3d->GetNativeMacroEngine().native_turing) {
+    // CanSkipUnbuiltMeshDraw has already made these checks for a mesh draw, the ones its game needs.
+    if (!is_mesh && maxwell3d->GetNativeMacroEngine().native_turing) {
         static const bool native_async = [] {
             const char* value = std::getenv("EDEN_NX2_NATIVE_ASYNC");
             return value == nullptr || value[0] != '0';
@@ -2756,6 +2759,8 @@ bool PipelineCache::CanSkipUnbuiltMeshDraw(const GraphicsPipeline& pipeline) noe
     // pipeline is built, as they already are while it is translated (CanSkipDraw).
     // Still waiting: draws the game may read back (memory writes, sample counts), and targets
     // smaller than a scene, which can be icons or reflection captures that are drawn only once.
+    // Ocarina of Time also skips draws without a depth test, and into a target it hasn't drawn
+    // before: its cutscenes and area changes still stopped for up to 4.8 s on those.
     // EDEN_NX2_MESH_ASYNC=0 waits for every mesh draw again.
     static const bool mesh_async = [] {
         const char* value = std::getenv("EDEN_NX2_MESH_ASYNC");
@@ -2764,10 +2769,13 @@ bool PipelineCache::CanSkipUnbuiltMeshDraw(const GraphicsPipeline& pipeline) noe
     constexpr u32 MinSceneWidth = 640;
     constexpr u32 MinSceneHeight = 360;
     const auto& regs = maxwell3d->regs;
-    return mesh_async && regs.zeta_enable != 0 && regs.depth_test_enable != 0 &&
+    const bool is_ocarina =
+        Settings::GetCurrentProgramID() == Common::GameIds::OcarinaOfTimeProgramId;
+    return mesh_async && regs.zeta_enable != 0 && (is_ocarina || regs.depth_test_enable != 0) &&
            regs.zpass_pixel_count_enable == 0 && ActiveColorTargetCount(regs) != 0 &&
            regs.rt[0].width >= MinSceneWidth && regs.rt[0].height >= MinSceneHeight &&
-           !pipeline.StoresToMemory() && texture_cache.ColorTargetWrittenBeforeThisFrame();
+           !pipeline.StoresToMemory() &&
+           (is_ocarina || texture_cache.ColorTargetWrittenBeforeThisFrame());
 }
 
 bool PipelineCache::CanSkipDraw() noexcept {

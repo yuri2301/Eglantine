@@ -219,3 +219,22 @@ TEST_CASE("Cubeb preroll preserves paused output and ignores paused capture",
         CHECK(stream->PopSamples(2) == std::vector<s16>{0, 0});
     }
 }
+
+TEST_CASE("Cubeb spaces out retries of a microphone that doesn't open",
+          "[audio_core][cubeb_recovery]") {
+    Fixture fixture;
+    fixture.mock.available = false;
+    Core::System system;
+    AudioCore::Sink::CubebSink sink("auto");
+    auto* stream =
+        sink.AcquireSinkStream(system, 1, "microphone", AudioCore::Sink::StreamType::In);
+    REQUIRE(stream);
+    REQUIRE(fixture.mock.opens == 1);
+    std::this_thread::sleep_for(6500ms);
+    // Every second would be six more; 1 s, then 2 s, then 4 s apart is two or three.
+    CHECK(fixture.mock.opens >= 3);
+    CHECK(fixture.mock.opens <= 4);
+    fixture.mock.available = true;
+    CHECK(WaitFor([&] { return fixture.mock.successful_opens == 1; }, 9s));
+    stream->Finalize();
+}

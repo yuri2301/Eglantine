@@ -282,6 +282,18 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
         output_underrun.Fill(output_buffer.subspan(guest_frames_elapsed * channels), channels);
     }
 
+    gap_window_frames += num_frames;
+    gap_frames += num_frames - guest_frames_elapsed;
+    if (gap_window_frames >= TargetSampleRate * 10) {
+        // Under 20 ms is a buffer settling, not something heard.
+        if (gap_frames * 50 >= TargetSampleRate) {
+            LOG_INFO(Audio, "{}: no sound from the game was ready for {} ms of the last {} s", name,
+                     gap_frames * 1000 / TargetSampleRate, gap_window_frames / TargetSampleRate);
+        }
+        gap_window_frames = 0;
+        gap_frames = 0;
+    }
+
     if (static const bool meter = std::getenv("EDEN_NX2_AUDIO_LEVEL") != nullptr; meter) {
         for (size_t i = 0; i < num_frames * channels; ++i) {
             level_peak = std::max<s32>(level_peak, std::abs(static_cast<s32>(output_buffer[i])));

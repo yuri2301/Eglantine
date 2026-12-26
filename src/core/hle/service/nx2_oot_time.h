@@ -30,7 +30,12 @@ public:
             if (seconds > StallSeconds) {
                 return delta;
             }
-            average_seconds += (seconds - average_seconds) * Smoothing;
+            // A freeze is lost time, not a slow frame rate: averaged in whole, a 1 s freeze came
+            // back as several times normal speed over the next frames, ahead of the sound. Each
+            // frame can raise the average only a little, so a lasting slowdown still reaches real
+            // time while a single freeze is left behind.
+            const float longest = (std::max)(average_seconds * MaxRise, FreezeSeconds);
+            average_seconds += ((std::min)(seconds, longest) - average_seconds) * Smoothing;
         }
         last = now;
         const float measured = std::clamp(average_seconds * 60.0f, 1.0f, MaxDelta);
@@ -40,6 +45,8 @@ public:
 
 private:
     static constexpr float StallSeconds = 2.0f;
+    static constexpr float FreezeSeconds = 0.05f;
+    static constexpr float MaxRise = 2.0f;
     static constexpr float Smoothing = 0.125f;
     static constexpr float MaxDelta = 30.0f;
     static constexpr float SnapBelow = 1.1f;
