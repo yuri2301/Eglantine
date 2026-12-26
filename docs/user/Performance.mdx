@@ -193,6 +193,16 @@ figures are far too high: a small off-screen test with 9% real work read about 6
 line in the log shows the same numbers every ten seconds. A GPU at a low clock shows a higher
 percentage for the same work.
 
+The last columns of the CSV are totals for the frame. `draws` counts the draws that the replay
+thread handled, and `draw_images` and `draw_ranges` count the images and buffer ranges it checked
+for them and for dispatches. `gpu_busy_us` is the time the GPU worked on NVN command buffers, with
+overlaps counted once, and `gpu_span_us` is the time from the first to the last GPU time report of a
+game frame. Both are added when the GPU has finished, so they appear a frame or more after the draws
+that caused them, and `gpu_busy_us` stays 0 until the game asks for GPU times. `page_arm_us` is the
+time the replay thread took to watch game memory pages for writes. `repeat_checked` counts the images
+and buffer ranges of one draw in 64 when the draw before it was in the same render pass, and
+`repeat_same` how many of those the draw before it also used.
+
 When you enable `EDEN_NX2_FRAME_STATS`, the CSV includes CPU timings in microseconds
 for graphics pipeline selection (`draw_pipeline`), descriptor building (`descriptors`),
 pass preparation (`prepare_pass`) and recording mirror write-back (`mirror_writeback`).
