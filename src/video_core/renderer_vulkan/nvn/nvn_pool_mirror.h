@@ -104,6 +104,18 @@ public:
         return size;
     }
     [[nodiscard]] bool AllValid(u64 offset, u64 length) const;
+    [[nodiscard]] bool CoversSingleWord(u64 offset, u64 length) const noexcept {
+        if (length == 0 || offset >= size || length > size - offset) {
+            return false;
+        }
+        const u64 first = offset / PAGE;
+        const u64 last = (offset + length - 1) / PAGE;
+        if (first / 64 != last / 64) {
+            return false;
+        }
+        const u64 mask = (~u64{0} << (first % 64)) & (~u64{0} >> (63 - last % 64));
+        return (valid[first / 64] & mask) == mask;
+    }
     void Invalidate(u64 offset, u64 length);
     void InvalidateAll();
     bool Set(u64 offset, u64 length);
@@ -111,6 +123,9 @@ public:
                            bool consume = false);
     void TakeInvalid(u64 offset, u64 length, std::vector<std::pair<u64, u64>>& out);
     [[nodiscard]] u64 ValidPages() const;
+    [[nodiscard]] bool MayHaveInvalid() const noexcept {
+        return may_have_invalid;
+    }
 
 private:
     [[nodiscard]] bool PageSpan(u64 offset, u64 length, u64& first, u64& last) const;
@@ -118,6 +133,7 @@ private:
     std::vector<u64> valid;
     u64 size{};
     u64 pages{};
+    bool may_have_invalid{true};
 };
 
 [[nodiscard]] constexpr bool PreferExactMirrorWrites(bool mario_kart_world, bool cpu_cached,

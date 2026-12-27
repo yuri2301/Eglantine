@@ -9,7 +9,7 @@
 
 namespace VideoCommon {
 
-inline constexpr u32 NVN_PIPELINE_CACHE_VERSION = 20;
+inline constexpr u32 NVN_PIPELINE_CACHE_VERSION = 22;
 inline constexpr u32 NVN_DRIVER_CACHE_VERSION = 1;
 
 inline constexpr std::array<char, 8> NVN_PIPELINE_CACHE_MAGIC{'N', 'V', 'N', 'P',
@@ -41,14 +41,11 @@ inline constexpr std::array<std::string_view, 8> EMULATED_VULKAN_CACHE_FILES{
 
 enum class NvnCacheTransition { Unchanged, Cleared, Failed };
 
-/// Where a title's emulated GPU caches wait while the title runs on VTX-HLE, inside its directory.
 inline constexpr std::string_view EMULATED_CACHE_BACKUP_SUBDIR = "emulated_gpu_backup";
 
 NvnCacheTransition ClearShaderCachesForNvn(const std::filesystem::path& title_dir,
                                           bool mario_kart_world);
 
-/// Moves the emulated GPU caches ClearShaderCachesForNvn set aside back in place, except where a
-/// newer file exists. Returns how many files it restored.
 size_t RestoreEmulatedShaderCaches(const std::filesystem::path& title_dir);
 
 }

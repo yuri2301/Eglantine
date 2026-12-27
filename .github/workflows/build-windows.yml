@@ -1,8 +1,6 @@
 name: build-windows
 
-# Reusable: builds the Windows binaries. The MSVC build always runs; with pgo=both the MinGW clang
-# PGO build runs too (MSVC cannot read an LLVM .profdata file, so Windows PGO uses MSYS2's clang
-# like Eden does).
+# Reusable: builds the standard Windows binaries with clang-cl. Windows PGO is deferred.
 on:
   workflow_call:
     inputs:
@@ -12,6 +10,10 @@ on:
       version:
         type: string
         required: true
+      display:
+        description: Human-facing build identity
+        type: string
+        default: ""
       refspec:
         type: string
         required: true
@@ -28,16 +30,34 @@ on:
         description: none or both
         type: string
         default: none
+      follow_branch:
+        description: Branch this build follows for tester builds; empty for builds that do not
+        type: string
+        default: ""
+      save_cache:
+        description: Force-save the compiler and CPM caches at the end of the job
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+# HD Rumble is not linked in: it is a prebuilt library shipped beside the executable. Pin the
+# upstream release so every Windows build carries the same one, and check the hash against the
+# release's own SHA256SUMS.txt — a supported feature should not depend on whatever a tester has
+# lying around. Users can still drop a different renhdrum.dll next to eglantine.exe, or point
+# RENHDRUM_LIBRARY at one.
+env:
+  RENHDRUM_VERSION: v0.8.0
+
 jobs:
-  msvc:
+  clang-cl:
     name: windows-x86_64
     if: inputs.pgo != 'only'
     runs-on: windows-2025
     env:
+      # Followed-branch builds check for updates too.
+      UPDATE_CHECKER: ${{ (inputs.release || startsWith(inputs.tag, 'daily-')) && 'ON' || (inputs.follow_branch != '' && 'ON') || 'OFF' }}
       PLATFORM: windows-x86_64
       SCCACHE_DIR: ${{ github.workspace }}/.sccache
       SCCACHE_CACHE_SIZE: 1000M
@@ -57,19 +77,40 @@ jobs:
           refspec: ${{ inputs.refspec }}
           tag: ${{ inputs.tag }}
           release: ${{ inputs.release }}
+          save-cache: ${{ inputs.save_cache }}
+          display: ${{ inputs.display }}
 
       - name: Setup build from compatibility pin
         if: hashFiles('.github/actions/setup-build/action.yml') == ''
-        uses: Djihads80/Eglantine/.github/actions/setup-build@583b125d5a2a330bc3e04fed213b908db5f6a8f2
+        uses: Djihads80/Eglantine/.github/actions/setup-build@14aa381ba53bbd6fc54e389252cf3a53f33d3f13
         with:
           platform: ${{ env.PLATFORM }}
           sha: ${{ inputs.sha }}
           refspec: ${{ inputs.refspec }}
           tag: ${{ inputs.tag }}
           release: ${{ inputs.release }}
+          save-cache: ${{ inputs.save_cache }}
 
+      # ilammy/msvc-dev-cmd still targets Node 20, which the runners force onto Node 24 and flag
+      # as a deprecation warning in the job annotations. Import the environment from vcvars64.bat
+      # instead, the same way the action does.
       - name: Set up MSVC
-        uses: ilammy/msvc-dev-cmd@v1
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $root = & $vswhere -latest -products * `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -property installationPath
+          if (-not $root) { throw 'No Visual Studio installation with the C++ toolset was found' }
+          $vcvars = Join-Path $root 'VC\Auxiliary\Build\vcvars64.bat'
+          if (-not (Test-Path $vcvars)) { throw "$vcvars was not found" }
+          $environment = cmd /c "`"$vcvars`" >nul && set"
+          if ($LASTEXITCODE -ne 0) { throw "vcvars64.bat failed with exit code $LASTEXITCODE" }
+          $environment | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') {
+              "$($matches[1])=$($matches[2])" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+            }
+          }
 
       - name: Install Qt on Windows
         uses: jurplel/install-qt-action@v4
@@ -81,7 +122,7 @@ jobs:
           modules: qtcharts
           cache: true
 
-      # MSVC is not something ccache handles well, so this job uses sccache.
+      # The Windows toolchain is not something ccache handles well, so this job uses sccache.
       - name: Install sccache on Windows
         shell: pwsh
         run: |
@@ -99,8 +140,39 @@ jobs:
         shell: pwsh
         run: glslangValidator --version
 
+      - name: Bundle the RenHDrum library
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'renhdrum'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $base = "https://github.com/trzz1214/RenHDrum/releases/download/$env:RENHDRUM_VERSION"
+          $dll = Join-Path $dir 'renhdrum.dll'
+          $sums = Join-Path $dir 'SHA256SUMS.txt'
+          Invoke-WebRequest -OutFile $dll "$base/renhdrum.dll"
+          Invoke-WebRequest -OutFile $sums "$base/SHA256SUMS.txt"
+          $entry = Get-Content $sums | Where-Object { $_ -match 'renhdrum\.dll$' }
+          if (-not $entry) { throw 'SHA256SUMS.txt lists no renhdrum.dll' }
+          $expected = ($entry -split '\s+')[0].ToLower()
+          $actual = (Get-FileHash $dll -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $expected) { throw "renhdrum.dll hash mismatch: $actual != $expected" }
+          # CMake is driven from Git Bash below, so hand it a forward-slash path.
+          "RENHDRUM_DLL=$(($dll -replace '\\', '/'))" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      # Visual Studio's own clang-cl: its STL rejects older clang versions (VS 18 / STL 14.52 needs
+      # Clang 22+), and the runner's standalone LLVM in C:\Program Files\LLVM comes first on PATH.
+      - name: Select clang-cl
+        shell: pwsh
+        run: |
+          $clang = Join-Path $env:VCINSTALLDIR 'Tools\Llvm\x64\bin\clang-cl.exe'
+          if (-not (Test-Path $clang)) { throw "$clang not found (Visual Studio LLVM component missing)" }
+          & $clang --version
+          "CLANG_CL=$(($clang -replace '\\', '/'))" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      # The branch name is only ever read from the environment, never pasted into the script.
       - name: Configure
         shell: bash
+        env:
+          FOLLOW_BRANCH: ${{ inputs.follow_branch }}
         run: >-
           cmake -S . -B build/release -G Ninja
           -DCMAKE_BUILD_TYPE=Release
@@ -112,21 +184,42 @@ jobs:
           -DYUZU_USE_BUNDLED_QT=OFF
           -DYUZU_USE_BUNDLED_SDL3=ON
           -DENABLE_QT_TRANSLATION=ON
-          -DENABLE_UPDATE_CHECKER=OFF
+          -DENABLE_UPDATE_CHECKER=$UPDATE_CHECKER
+          -DEGLANTINE_UPDATE_REPO=${{ github.repository }}
+          -DEGLANTINE_RELEASE_PLATFORM=windows-x86_64
+          "-DEGLANTINE_FOLLOW_BRANCH=$FOLLOW_BRANCH"
           -DUSE_DISCORD_PRESENCE=ON
           -DNIGHTLY_BUILD=${{ inputs.nightly && 'ON' || 'OFF' }}
+          -DRENHDRUM_DLL="$RENHDRUM_DLL"
+          "-DCMAKE_C_COMPILER=$CLANG_CL"
+          "-DCMAKE_CXX_COMPILER=$CLANG_CL"
           -DCMAKE_C_COMPILER_LAUNCHER=sccache
           -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
 
-      - name: CCache zero stats
+      - name: sccache zero stats
         shell: bash
         run: sccache --zero-stats
 
       - name: Build
         shell: bash
         run: |
-          cmake --build build/release --target yuzu yuzu-cmd --parallel
-          sccache --show-stats
+          set -o pipefail
+          status=0
+          targets="yuzu yuzu-cmd"
+          # The updater helper only exists where the update checker is on.
+          if [ "$UPDATE_CHECKER" = "ON" ]; then targets="$targets eglantine-updater"; fi
+          rm -f build.log
+          cmake --build build/release --target $targets --parallel 2>&1 | tee build.log || status=$?
+          sccache --show-stats || true
+          # Keep the log only when the build failed, so the reporting step cannot mistake a later
+          # packaging failure for a compiler error.
+          if [ "$status" -eq 0 ]; then rm -f build.log; fi
+          exit "$status"
+
+      - name: Report build errors
+        if: failure()
+        shell: bash
+        run: bash tools/ci/annotate-build-errors.sh build.log
 
       - name: Package Windows binary
         shell: pwsh
@@ -136,7 +229,7 @@ jobs:
               throw "build/release/bin/$exe was not produced"
             }
           }
-          windeployqt --release --no-translations build/release/bin/eglantine.exe
+          windeployqt --release --no-translations --qmldir src/yuzu/qml build/release/bin/eglantine.exe
 
       # The artifact is the bin folder itself: GitHub zips artifacts on download, and uploading a
       # zip gave a zip inside a zip. The release job zips it once for the release.
@@ -144,146 +237,6 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: eglantine-windows-x86_64-${{ inputs.sha }}
-          path: build/release/bin/
-          if-no-files-found: error
-          retention-days: 7
-
-  mingw-pgo:
-    name: windows-x86_64-pgo
-    if: inputs.pgo == 'both' || inputs.pgo == 'only'
-    runs-on: windows-2025
-    env:
-      PLATFORM: windows-x86_64-pgo
-      CCACHE_DIR: ${{ github.workspace }}/.ccache
-      CCACHE_MAXSIZE: 1000M
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.sha }}
-          persist-credentials: false
-
-      - name: Setup build from checked-out source
-        if: hashFiles('.github/actions/setup-build/action.yml') != ''
-        uses: ./.github/actions/setup-build
-        with:
-          platform: ${{ env.PLATFORM }}
-          sha: ${{ inputs.sha }}
-          refspec: ${{ inputs.refspec }}
-          tag: ${{ inputs.tag }}
-          release: ${{ inputs.release }}
-
-      - name: Setup build from compatibility pin
-        if: hashFiles('.github/actions/setup-build/action.yml') == ''
-        uses: Djihads80/Eglantine/.github/actions/setup-build@583b125d5a2a330bc3e04fed213b908db5f6a8f2
-        with:
-          platform: ${{ env.PLATFORM }}
-          sha: ${{ inputs.sha }}
-          refspec: ${{ inputs.refspec }}
-          tag: ${{ inputs.tag }}
-          release: ${{ inputs.release }}
-
-      # The profile is in the source tree, where the configure step reads it.
-      - name: Check PGO profile
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -s eglantine.profdata
-
-      # Eden builds its Windows PGO binaries with MSYS2's clang toolchain, so we do the same. The
-      # package list is docs/Deps.md (MSYS2) plus what the bundled FFmpeg needs to compile.
-      - name: Set up MSYS2
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          update: true
-          cache: true
-          install: >-
-            git make autoconf libtool automake-wrapper patch jq pactoys ninja
-          pacboy: >-
-            toolchain:p clang:p lld:p cmake:p python-pip:p
-            qt6-base:p qt6-charts:p qt6-tools:p qt6-translations:p qt6-svg:p
-            openssl:p boost:p fmt:p lz4:p nlohmann-json:p zlib:p zstd:p libiconv:p
-            vulkan-memory-allocator:p vulkan-devel:p glslang:p enet:p opus:p
-            libusb:p unordered_dense:p jbigkit:p xz:p libdeflate:p bzip2:p
-            lerc:p graphite2:p libwebp:p libtiff:p brotli:p ccache:p
-
-      # MinGW build: system Qt and libraries from MSYS2, clang plus the repo's PGO profile. The profile
-      # path is converted to its Windows form because clang runs with the MSYS mount underneath.
-      - name: Configure
-        shell: msys2 {0}
-        run: |
-          set -euo pipefail
-          profile="-fprofile-use=$(cygpath -m "$PWD/eglantine.profdata") -Wno-backend-plugin \
-            -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date"
-          cmake -S . -B build/release -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_TESTING=OFF \
-            -DYUZU_TESTS=OFF \
-            -DYUZU_CMD=ON \
-            -DYUZU_ROOM=OFF \
-            -DYUZU_ROOM_STANDALONE=OFF \
-            -DYUZU_USE_BUNDLED_QT=OFF \
-            -DYUZU_USE_BUNDLED_SDL3=ON \
-            -DYUZU_USE_BUNDLED_FFMPEG=ON \
-            -DVulkanHeaders_FORCE_BUNDLED=ON \
-            -DVulkanUtilityLibraries_FORCE_BUNDLED=ON \
-            -DENABLE_QT_TRANSLATION=ON \
-            -DENABLE_UPDATE_CHECKER=OFF \
-            -DUSE_DISCORD_PRESENCE=ON \
-            -DUSE_CCACHE=ON \
-            -DNIGHTLY_BUILD=${{ inputs.nightly && 'ON' || 'OFF' }} \
-            -DCMAKE_C_COMPILER=clang \
-            -DCMAKE_CXX_COMPILER=clang++ \
-            -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld \
-            "-DCMAKE_C_FLAGS=$profile" \
-            "-DCMAKE_CXX_FLAGS=$profile"
-
-      - name: Build
-        shell: msys2 {0}
-        run: |
-          cmake --build build/release --target yuzu yuzu-cmd --parallel
-          ccache --show-stats
-
-      # A dynamic MinGW build is not portable on its own: windeployqt6 brings the Qt libraries and
-      # plugins, then every non-system DLL the binaries and those plugins pull in gets copied next to
-      # them (docs/Caveats.md#msys2).
-      - name: Package MinGW binary
-        shell: msys2 {0}
-        run: |
-          set -euo pipefail
-          export PATH="/ucrt64/bin:$PATH"
-          cd build/release/bin
-          test -f eglantine.exe
-          test -f eden-cli.exe
-          windeployqt6 --no-translations --no-compiler-runtime --no-opengl-sw \
-            --no-system-dxc-compiler --no-system-d3d-compiler eglantine.exe
-          deps() {
-            objdump -p "$1" | awk '/DLL Name:/ {print $3}' | while read -r dll; do
-              [ -z "$dll" ] && continue
-              source=$(command -v "$dll" 2>/dev/null || true)
-              [ -z "$source" ] && continue
-              # The system DLLs ship with Windows, so they never need bundling.
-              case "$source" in
-                *System32* | *SysWOW64*) continue ;;
-              esac
-              if [ ! -f "$dll" ]; then
-                cp "$source" "$dll"
-                deps "$source"
-              fi
-            done
-          }
-          for exe in eglantine.exe eden-cli.exe; do
-            deps "$exe"
-          done
-          find . -name '*.dll' | while read -r dll; do
-            deps "$dll"
-          done
-
-      - name: Upload MinGW binary
-        uses: actions/upload-artifact@v7
-        with:
-          name: eglantine-windows-x86_64-pgo-${{ inputs.sha }}
           path: build/release/bin/
           if-no-files-found: error
           retention-days: 7

@@ -20,6 +20,7 @@
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/debugger/det_log.h"
+#include "core/det_mode.h"
 #include "core/hle/kernel/k_hardware_timer.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_thread.h"
@@ -30,6 +31,7 @@
 #include "core/hle/service/nx2_frame_interval_driver.h"
 #include "core/hle/service/nx2_oot_time.h"
 #include "core/perf_stats.h"
+#include "video_core/nx2_spikes.h"
 
 namespace Core::NvnHle::Hle {
 namespace {
@@ -398,6 +400,7 @@ void nvnWindowSetCrop(Call& c) {
     const s32 width = c.args.NextS32();
     const s32 height = c.args.NextS32();
     c.rec.WindowSetCrop(window, VideoCommon::Nvn::PresentCrop{x, y, width, height});
+    Common::FrameStats::NotePresentCrop(static_cast<u32>(width), static_cast<u32>(height));
     std::scoped_lock lock{c.runtime.window_mutex};
     if (const auto it = c.runtime.windows.find(window); it != c.runtime.windows.end()) {
         it->second.crop[0] = x;
@@ -449,10 +452,12 @@ void nvnWindowGetNumActiveTextures(Call& c) {
     c.ret.SetU32(it != c.runtime.windows.end() ? it->second.active_count : 0);
 }
 
-constexpr u64 DisplayPeriodNs = 16'666'667;
 constexpr u64 OnDisplay = ~u64{0};
 
-u64 HostNanoseconds() {
+u64 HostNanoseconds(const Call& c) {
+    if (c.system != nullptr && Core::Det::ModeActive()) {
+        return static_cast<u64>(c.system->CoreTiming().GetGlobalTimeNs().count());
+    }
     return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                 std::chrono::steady_clock::now().time_since_epoch())
                                 .count());
@@ -460,7 +465,7 @@ u64 HostNanoseconds() {
 
 int TryAcquireSlot(Call& c, u64 window, u64* wait_ns) {
     const u64 completed = c.rec.CompletedSeq();
-    const u64 now = HostNanoseconds();
+    const u64 now = HostNanoseconds(c);
     std::scoped_lock lock{c.runtime.window_mutex};
     const auto it = c.runtime.windows.find(window);
     if (it == c.runtime.windows.end()) {
@@ -599,9 +604,14 @@ PresentPaceInputs PaceInputsFor(Call& c, s32 present_interval) {
                               process->GetProgramId() == Settings::MarioKartWorldProgramId &&
                               process->IsMkwDynamicFpsPatchApplied() &&
                               !Settings::values.mkw_30fps.GetValue();
+    const bool fixed_step =
+        process == nullptr || process->GetProgramId() == Settings::MarioKartWorldProgramId;
+    const s32 interval = AdaptivePresentInterval(present_interval, mkw_adaptive, video);
+    const u32 cap = Settings::FrameRateCap();
     return {
-        .present_interval = AdaptivePresentInterval(present_interval, mkw_adaptive, video),
-        .frame_rate_cap = Settings::FrameRateCap(),
+        .present_interval = interval,
+        .display_hz = EmulatedDisplayHz(cap, interval, fixed_step, video),
+        .frame_rate_cap = cap,
         .use_speed_limit = Settings::values.use_speed_limit.GetValue(),
         .speed_limit_percent = Settings::SpeedLimit(),
         .video_framerate = Settings::values.use_video_framerate.GetValue() && video,
@@ -614,7 +624,7 @@ void PacePresent(Call& c, const PresentPaceInputs& pace) {
         c.system->SpeedLimiter().DoSpeedLimiting(c.system->CoreTiming().GetGlobalTimeUs());
         return;
     }
-    if (plan.mode == PaceMode::None) {
+    if (plan.mode == PaceMode::None || Core::Det::ModeActive()) {
         return;
     }
     const auto interval = plan.interval;
@@ -706,9 +716,11 @@ void nvnQueuePresentTexture(Call& c) {
             Runtime::WindowState& state = it->second;
             state.acquired_mask &= ~(1u << slot);
             ++state.presents;
-            const u64 now = HostNanoseconds();
+            const u64 now = HostNanoseconds(c);
             const u64 period = ScaledDisplayPeriodNs(
-                DisplayPeriodNs * static_cast<u64>(std::max(pace.present_interval, 0)), pace);
+                DisplayPeriodNs(pace.display_hz) *
+                    static_cast<u64>(std::max(pace.present_interval, 0)),
+                pace);
             const u64 display = state.last_display_ns == 0 ? now : std::max(state.last_display_ns + period, now);
             if (state.displayed_slot >= 0 && state.displayed_slot != slot &&
                 state.displayed_slot < 4) {
@@ -741,12 +753,14 @@ void nvnQueuePresentTexture(Call& c) {
             if (boot.First()) {
                 frame_interval = {};
             }
-            frame_interval.Update(c.system->ApplicationMemory(), *process, entered);
+            frame_interval.Update(c.system->ApplicationMemory(), *process,
+                                  Core::Det::PacingNow(*c.system));
         }
         Common::FrameStats::AddStall(
             Common::FrameStats::Cause::GuestPace,
             static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(paced - entered).count()));
         Common::FrameStats::OnPresent(entered);
+        VideoCommon::Nx2Spikes::OnPresent(entered, entered, entered, paced);
         Common::DiagRequest::Poll(entered);
         Core::PerfStats& perf = c.system->GetPerfStats();
         perf.EndSystemFrame();
@@ -756,7 +770,8 @@ void nvnQueuePresentTexture(Call& c) {
         if (const auto* const process = c.system->ApplicationProcess(); process != nullptr) {
             if (const u64 address = process->GetOotDeltaAddress(); address != 0) {
                 c.system->ApplicationMemory().Write32(
-                    address, std::bit_cast<u32>(oot_frame_delta.Update(entered)));
+                    address,
+                    std::bit_cast<u32>(oot_frame_delta.Update(Core::Det::PacingNow(*c.system))));
             }
         }
     }

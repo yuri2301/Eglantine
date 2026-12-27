@@ -254,6 +254,10 @@ RendererVulkan::~RendererVulkan() {
     void(device.GetLogical().WaitIdle());
 }
 
+std::string RendererVulkan::GetDeviceDriverVersion() const {
+    return GetDriverVersion(device);
+}
+
 void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebuffers) {
     const auto gpu_time = scheduler.ScopedGpuTime(GpuTime::Present);
     SCOPE_EXIT {

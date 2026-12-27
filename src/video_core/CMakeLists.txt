@@ -136,6 +136,8 @@ add_library(video_core STATIC
     invalidation_accumulator.h
     memory_manager.cpp
     memory_manager.h
+    nvn/gpu_contents.cpp
+    nvn/gpu_contents.h
     nvn/guest_layouts.h
     nvn/guest_memory.h
     nvn/nvn_enums.inc
@@ -168,6 +170,7 @@ add_library(video_core STATIC
     nvn/shader/nvn_program_map.cpp
     nvn/shader/nvn_program_map.h
     page_filter.h
+    pending_cpu_writes.h
     native_qmd.h
     native_tensor_programs.h
     native_query_trace.h
@@ -259,6 +262,7 @@ add_library(video_core STATIC
     renderer_vulkan/nvn/nvn_command_stream.cpp
     renderer_vulkan/nvn/nvn_command_stream.h
     renderer_vulkan/nvn/nvn_compute.cpp
+    renderer_vulkan/nvn/nvn_condition_lookahead.h
     renderer_vulkan/nvn/nvn_condition_prefetch.h
     renderer_vulkan/nvn/nvn_context.cpp
     renderer_vulkan/nvn/nvn_context.h
@@ -298,6 +302,7 @@ add_library(video_core STATIC
     renderer_vulkan/nvn/nvn_gpu_profile.cpp
     renderer_vulkan/nvn/nvn_gpu_profile.h
     renderer_vulkan/nvn/nvn_gpu_writes.h
+    renderer_vulkan/nvn/nvn_handle_storage_memo.h
     renderer_vulkan/nvn/nvn_host_import.cpp
     renderer_vulkan/nvn/nvn_host_import.h
     renderer_vulkan/nvn/nvn_impl.h
@@ -309,6 +314,7 @@ add_library(video_core STATIC
     renderer_vulkan/nvn/nvn_quad_indirect.h
     renderer_vulkan/nvn/nvn_pass_state.h
     renderer_vulkan/nvn/nvn_pathdiff.cpp
+    renderer_vulkan/nvn/nvn_pending_write_index.h
     renderer_vulkan/nvn/nvn_pipeline_cache.cpp
     renderer_vulkan/nvn/nvn_pipeline_cache.h
     renderer_vulkan/nvn/nvn_discovery_writer.cpp
@@ -318,8 +324,15 @@ add_library(video_core STATIC
     renderer_vulkan/nvn/nvn_pipeline_disk.cpp
     renderer_vulkan/nvn/nvn_pipeline_disk.h
     renderer_vulkan/nvn/nvn_pipeline_gpl.cpp
+    renderer_vulkan/nvn/nvn_input_use.cpp
     renderer_vulkan/nvn/nvn_program_warmup.cpp
+    renderer_vulkan/nvn/nvn_compute_chain.h
+    renderer_vulkan/nvn/nvn_movie_network.h
+    renderer_vulkan/nvn/nvn_compile_claims.h
+    renderer_vulkan/nvn/nvn_input_use.h
     renderer_vulkan/nvn/nvn_program_warmup.h
+    renderer_vulkan/nvn/nvn_recipe_schedule.cpp
+    renderer_vulkan/nvn/nvn_recipe_schedule.h
     renderer_vulkan/nvn/nvn_pipeline_impl.h
     renderer_vulkan/nvn/nvn_pipeline_log.cpp
     renderer_vulkan/nvn/nvn_pipeline_state.cpp
@@ -328,10 +341,13 @@ add_library(video_core STATIC
     ${NVN_TRANSLATION_EPOCH_SOURCE}
     renderer_vulkan/nvn/nvn_pool_mirror.cpp
     renderer_vulkan/nvn/nvn_pool_mirror.h
+    renderer_vulkan/nvn/nvn_present_chain.cpp
+    renderer_vulkan/nvn/nvn_present_chain.h
     renderer_vulkan/nvn/nvn_rescale.cpp
     renderer_vulkan/nvn/nvn_rescale.h
     renderer_vulkan/nvn/nvn_resources.cpp
     renderer_vulkan/nvn/nvn_sampler_aniso.h
+    renderer_vulkan/nvn/nvn_save_state.cpp
     renderer_vulkan/nvn/nvn_screenshot.cpp
     renderer_vulkan/nvn/nvn_screenshot.h
     renderer_vulkan/nvn/nvn_settings_notice.h
@@ -348,6 +364,8 @@ add_library(video_core STATIC
     renderer_vulkan/nvn/nvn_untile_gpu.h
     renderer_vulkan/nvn/nvn_upload.cpp
     renderer_vulkan/nvn/nvn_upload.h
+    renderer_vulkan/nvn/nvn_camera_motion.cpp
+    renderer_vulkan/nvn/nvn_camera_motion.h
     renderer_vulkan/nvn/nvn_upscale.cpp
     renderer_vulkan/nvn/nvn_vertex_stage.h
     renderer_vulkan/nvn/nvn_vertex_stage_gpu.cpp
@@ -374,6 +392,7 @@ add_library(video_core STATIC
     renderer_vulkan/vk_buffer_cache.h
     renderer_vulkan/vk_command_pool.cpp
     renderer_vulkan/vk_command_pool.h
+    renderer_vulkan/vk_astc_decode_pool.h
     renderer_vulkan/vk_compute_pass.cpp
     renderer_vulkan/vk_compute_pass.h
     renderer_vulkan/vk_fsr3_upscaler.cpp
@@ -742,9 +761,6 @@ else()
 
     set_source_files_properties(macro/macro_jit_x64.cpp PROPERTIES COMPILE_OPTIONS "-Wno-conversion;-Wno-shadow")
 
-    if (CXX_GCC AND CMAKE_BUILD_TYPE MATCHES "Debug")
-        set_property(SOURCE host1x/vic.cpp APPEND PROPERTY COMPILE_OPTIONS -O2)
-    endif()
 endif()
 
 if (ENABLE_OPENGL)
@@ -764,7 +780,7 @@ if (ANDROID AND ARCHITECTURE_arm64)
 endif()
 
 cmake_dependent_option(ENABLE_NVIDIA_DLSS "Enable NVIDIA DLSS through NVIDIA Streamline" ON
-                       "MSVC AND ARCHITECTURE_x86_64" OFF)
+                       "CXX_CLANG_CL AND ARCHITECTURE_x86_64" OFF)
 set(EGLANTINE_STREAMLINE_SDK "" CACHE PATH
     "NVIDIA Streamline SDK directory for its headers (empty: download them)")
 if (ENABLE_NVIDIA_DLSS)

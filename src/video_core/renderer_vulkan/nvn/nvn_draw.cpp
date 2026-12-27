@@ -115,6 +115,7 @@ void DrawContext::BeginSubmission(DrawHost& host_, const VC::Submission& submiss
     bound_pipeline = VK_NULL_HANDLE;
     vertex_input_set = false;
     inline_updates.clear();
+    ClearInlineUniformCopies();
     pending_clears.Reset();
     shadows.clear();
     ClearStagedVertex();
@@ -161,6 +162,7 @@ void DrawContext::EndSubmission() {
     usnap.Reset(nullptr);
     pass_open = false;
     inline_updates.clear();
+    ClearInlineUniformCopies();
     pending_clears.Reset();
     shadows.clear();
     ClearStagedVertex();
@@ -190,6 +192,7 @@ void DrawContext::OnSegmentBegin(bool keep_shadows) {
         shadows.clear();
     }
     ClearStagedVertex();
+    ClearInlineUniformCopies();
     bound_pipeline = VK_NULL_HANDLE;
     bound_state.Reset();
     vertex_input_set = false;
@@ -385,7 +388,7 @@ bool DrawContext::Handle(const VC::RecordHeader* header) {
                     }
                     ++counters.barriers_kept;
                 }
-            } else if (NvnBarrierOrdersAllWork(bits) || !impl.dispatch_order_by_barriers) {
+            } else if (NvnBarrierOrdersDispatches(bits) || !impl.dispatch_order_by_barriers) {
                 if (host->HostReportsPending()) {
                     host->HostMarkReportsOrdered();
                 }
@@ -754,8 +757,118 @@ void DrawContext::UpdateUniformBuffer(const VC::RecordHeader* header) {
         return;
     }
     std::memcpy(pointer, reinterpret_cast<const u8*>(p + 1), size);
-    inline_updates.push_back({p->address, size, pointer, slice.buffer, slice.offset});
+    inline_begin = inline_updates.empty() ? p->address : (std::min)(inline_begin, p->address);
+    inline_end = inline_updates.empty() ? p->address + size : (std::max)(inline_end, p->address + size);
+    inline_updates.push_back({p->address, size, reinterpret_cast<const u8*>(p + 1), slice.buffer,
+                              slice.offset});
     ++counters.inline_updates;
+}
+
+std::optional<VkDescriptorBufferInfo> DrawContext::CachedUniformCopy(u64 address, u64 size,
+                                                                     u64 current_seq) {
+    constexpr size_t MaxCopies = 64;
+    const u64 pool_generation = impl.pool_generation.load(std::memory_order_acquire);
+    const u64 mapping_generation = impl.mkw_mapping_generation;
+    InlineUniformCopy* entry = nullptr;
+    InlineUniformCopy* free_slot = nullptr;
+    InlineUniformCopy* oldest = nullptr;
+    for (InlineUniformCopy& candidate : inline_uniform_copies) {
+        if (candidate.valid && candidate.address == address && candidate.size == size) {
+            entry = &candidate;
+            break;
+        }
+        if (!candidate.valid && free_slot == nullptr) {
+            free_slot = &candidate;
+        }
+        if (oldest == nullptr || candidate.tick < oldest->tick) {
+            oldest = &candidate;
+        }
+    }
+    const auto initialize = [&](InlineUniformCopy& copy) {
+        copy.valid = true;
+        copy.address = address;
+        copy.size = size;
+        copy.applied = 0;
+        copy.pool_generation = pool_generation;
+        copy.mapping_generation = mapping_generation;
+        copy.bytes.resize(static_cast<size_t>(size));
+        if (const u8* source = impl.GuestPointer(address, size)) {
+            std::memcpy(copy.bytes.data(), source, static_cast<size_t>(size));
+        } else if (VC::GuestMemory* memory = impl.guest.load(std::memory_order_acquire);
+                   !memory || !memory->Read(address, copy.bytes.data(), size)) {
+            std::memset(copy.bytes.data(), 0, static_cast<size_t>(size));
+        }
+        impl.ApplyPendingInlineWrites(address, copy.bytes.data(), size, current_seq);
+        copy.result = {};
+    };
+    if (entry == nullptr) {
+        if (inline_uniform_copies.size() < MaxCopies) {
+            inline_uniform_copies.emplace_back();
+            entry = &inline_uniform_copies.back();
+        } else if (free_slot != nullptr) {
+            entry = free_slot;
+        } else {
+            entry = oldest;
+        }
+        initialize(*entry);
+    } else if (entry->pool_generation != pool_generation ||
+               entry->mapping_generation != mapping_generation ||
+               entry->applied > inline_updates.size()) {
+        initialize(*entry);
+    }
+    bool changed = !entry->result.buffer;
+    for (size_t i = entry->applied; i < inline_updates.size(); ++i) {
+        const InlineUpdate& update = inline_updates[i];
+        const u64 begin = (std::max)(update.address, address);
+        const u64 end = (std::min)(update.address + update.size, address + size);
+        if (begin >= end) {
+            continue;
+        }
+        std::memcpy(entry->bytes.data() + (begin - address),
+                    update.data + (begin - update.address), static_cast<size_t>(end - begin));
+        changed = true;
+    }
+    entry->applied = inline_updates.size();
+    entry->tick = ++inline_uniform_copy_tick;
+    if (changed) {
+        u8* pointer = nullptr;
+        const BufferRef copy = AllocArena(size, 256, &pointer);
+        if (!copy.buffer) {
+            entry->valid = false;
+            entry->result = {};
+            entry->applied = 0;
+            return std::nullopt;
+        }
+        std::memcpy(pointer, entry->bytes.data(), static_cast<size_t>(size));
+        entry->result = copy;
+    }
+    return VkDescriptorBufferInfo{entry->result.buffer, entry->result.offset, size};
+}
+
+void DrawContext::ClearInlineUniformCopies() noexcept {
+    for (InlineUniformCopy& entry : inline_uniform_copies) {
+        entry.valid = false;
+        entry.applied = 0;
+        entry.result = {};
+    }
+}
+
+void DrawContext::InvalidateInlineUniformCopies(const Pool& pool, u64 offset, u64 size) noexcept {
+    if (inline_uniform_copies.empty() || size == 0 || offset >= pool.size) {
+        return;
+    }
+    const u64 begin = pool.address + offset;
+    const u64 end = begin + (std::min)(size, pool.size - offset);
+    for (InlineUniformCopy& entry : inline_uniform_copies) {
+        if (!entry.valid) {
+            continue;
+        }
+        if (entry.address < end && begin < entry.address + entry.size) {
+            entry.valid = false;
+            entry.applied = 0;
+            entry.result = {};
+        }
+    }
 }
 
 
@@ -1039,8 +1152,8 @@ bool DrawContext::ShapeOf(const TargetBinding& target, bool is_depth, Attachment
                                      level, layer));
         return false;
     }
-    u32 count = target.ref.view.set_layers ? target.ref.view.nlayers : total;
-    count = std::clamp(count, 1u, total - layer);
+    const u32 count = RenderTargetLayerCount(target.ref.view.set_layers != 0,
+                                             target.ref.view.nlayers, layer, total);
     out.format = format.format;
     out.layer_count = count;
     out.extent = {Mip(storage.extent.width, level), Mip(storage.extent.height, level)};
@@ -1468,6 +1581,7 @@ void DrawContext::EndPass(BreakCause cause) {
 }
 
 void DrawContext::FlushInlineUpdates() {
+    ClearInlineUniformCopies();
     if (inline_updates.empty()) {
         return;
     }
@@ -1581,6 +1695,10 @@ void DrawContext::FlushInlineUpdates() {
 }
 
 void DrawContext::OnPoolWrite(const Pool& pool, u64 offset, u64 size) {
+    InvalidateInlineUniformCopies(pool, offset, size);
+    if (size != 0) {
+        NoteGpuWrite(pool.address + offset, size);
+    }
     if (staged_vertex.empty() || size == 0) {
         return;
     }
@@ -2108,6 +2226,9 @@ void DrawContext::ClearColor(const VC::ClearColorPayload& p) {
 }
 
 void DrawContext::ClearDepthStencil(const VC::ClearDepthStencilPayload& p) {
+    if (p.depth_mask && depth_target.texture) {
+        impl.camera_motion.NoteClear(depth_target.texture->serial);
+    }
     if (!host->HostBeginRenderCondition()) {
         return;
     }
@@ -2293,6 +2414,7 @@ void DrawContext::ResetPipelineCache(u64 generation) {
     last_kept = nullptr;
     compute_memo = {};
     last_compute_kept = nullptr;
+    impl.movie_network.Reset();
     shader_generation = generation;
 }
 
@@ -2355,10 +2477,10 @@ std::shared_ptr<GraphicsPipeline> DrawContext::ResolvePipeline(u32 mode, u32 ele
         input.stream_divisor.fill(0);
         input.vertex_types.fill(0);
     }
-    input.depth_mode = Debug::Get().depth_mode >= 0
-                           ? static_cast<u32>(Debug::Get().depth_mode)
-                           : impl.device_depth_mode.load(std::memory_order_relaxed);
-    input.window_origin = impl.device_window_origin.load(std::memory_order_relaxed);
+    input.depth_mode = DepthMode();
+    if (lookahead) {
+        input.window_origin = impl.device_window_origin.load(std::memory_order_relaxed);
+    }
     const RenderPassKey targets = lookahead ? lookahead->targets : MakePassKey();
     std::array<u64, GRAPHICS_STAGE_COUNT> programs;
     for (u32 stage = 0; stage < GRAPHICS_STAGE_COUNT; ++stage) {
@@ -2497,10 +2619,16 @@ std::shared_ptr<GraphicsPipeline> DrawContext::ResolvePipeline(u32 mode, u32 ele
     }
     const bool may_skip = targets_per_frame &&
                           MaySkipUnbuiltDraw(StoresGlobalMemory(request),
-                                             depth_target.texture != nullptr, element_count);
-    std::shared_ptr<GraphicsPipeline> result =
-        resources.Cache().GetGraphics(request, may_skip ? &awaiting_async : nullptr,
-                                      [this, mode](u64 key) { PrefetchUpcomingGraphics(mode, key); });
+                                             depth_target.texture != nullptr, element_count,
+                                             !impl.mario_kart_world &&
+                                                 ShadesEarlierDepth(request.state));
+    std::shared_ptr<GraphicsPipeline> result;
+    {
+        const Common::FrameStats::AlwaysOnStall lookup{Common::FrameStats::Cause::PipelineCompile};
+        result = resources.Cache().GetGraphics(
+            request, may_skip ? &awaiting_async : nullptr,
+            [this, mode](u64 key) { PrefetchUpcomingGraphics(mode, key); });
+    }
     if (!result) {
         return nullptr;
     }
@@ -2547,8 +2675,10 @@ void DrawContext::PrefetchUpcomingGraphics(u32 current_mode, u64 current_key,
         vertex_layout_dirty = saved_layout_dirty;
     };
 
-    const size_t max_commands = first_bind ? 8192 : 1024;
-    constexpr size_t MAX_DRAWS = 48;
+    const bool amd = impl.mario_kart_world &&
+                     impl.device.GetDriverID() == VK_DRIVER_ID_AMD_PROPRIETARY;
+    const size_t max_commands = first_bind ? 8192 : (amd ? 2048 : 1024);
+    const size_t max_draws = amd ? 96 : 48;
     size_t draws = 0;
     u32 fresh_stages = 0;
     constexpr u32 COMPUTE_BIT = 1u << STAGE_COMPUTE;
@@ -2557,7 +2687,7 @@ void DrawContext::PrefetchUpcomingGraphics(u32 current_mode, u64 current_key,
     bool changed = false;
     PipelineLookahead lookahead{current_key, MakePassKey()};
     using VC::Op;
-    for (size_t i = 0; i < max_commands && draws < MAX_DRAWS; ++i) {
+    for (size_t i = 0; i < max_commands && draws < max_draws; ++i) {
         if (first_bind && new_programs == 0 && fresh_stages == 0) {
             return;
         }
@@ -2716,10 +2846,71 @@ void DrawContext::PrefetchUpcomingGraphics(u32 current_mode, u64 current_key,
     }
 }
 
+VkViewport DrawContext::HostViewport(u32 index) const {
+    const VC::DepthRange& depth = depth_ranges[index];
+    ViewportRect rect{0.0f, 0.0f, static_cast<float>(framebuffer_extent.width),
+                      static_cast<float>(framebuffer_extent.height)};
+    if (viewports_set & (1u << index)) {
+        const VC::ViewportRect& r = viewports[index];
+        rect = {r.x, r.y, (std::max)(r.width, 1.0f), (std::max)(r.height, 1.0f)};
+    }
+    const ViewportRect placed =
+        ToVulkanViewport(rect, fixed.window_origin == 0, Debug::Get().flip_viewport);
+    const VkViewport viewport{
+        .x = placed.x,
+        .y = placed.y,
+        .width = placed.width,
+        .height = placed.height,
+        .minDepth = depth.near_plane,
+        .maxDepth = depth.far_plane,
+    };
+    const Rescale::Factor factor = PassFactor();
+    return factor.Active() ? Rescale::ScaleViewport(factor, viewport) : viewport;
+}
+
+u32 DrawContext::DepthMode() const {
+    const s32 forced = Debug::Get().depth_mode;
+    return forced >= 0 ? static_cast<u32>(forced)
+                       : impl.device_depth_mode.load(std::memory_order_relaxed);
+}
+
+void DrawContext::NoteCameraMotion(u32 mode) {
+    std::array<f32, 2> jitter{};
+    const auto& uniforms = stages[STAGE_VERTEX].uniform;
+    if (impl.camera_motion.Armed() && mode != 0 && depth_target.texture && !uniforms.empty() &&
+        uniforms[0].size >= VideoCommon::OcarinaUpscale::CameraBytes &&
+        MakeDynamicFixedState(fixed).depth_test_enable) {
+        const VkViewport viewport = HostViewport(0);
+        const Texture& depth = *depth_target.texture;
+        const CameraMotion::Draw draw{
+            .depth = depth.serial,
+            .depth_size = {depth.desc.width, depth.desc.height},
+            .camera = uniforms[0].address,
+            .viewport = {viewport.x, viewport.y, viewport.width, viewport.height,
+                         viewport.minDepth, viewport.maxDepth},
+            .depth_minus_one = DepthMode() == 0,
+        };
+        jitter = impl.camera_motion.NoteDraw(draw, [&](u32 offset, std::array<f32, 16>& out) {
+            for (u32 i = 0; i < out.size(); ++i) {
+                const auto word = ReadUniformWord(STAGE_VERTEX, 0, offset + i * sizeof(f32));
+                if (!word) {
+                    return false;
+                }
+                out[i] = std::bit_cast<f32>(*word);
+            }
+            return true;
+        });
+    }
+    if (jitter != viewport_jitter) {
+        viewport_jitter = jitter;
+        dynamic_dirty |= DIRTY_VIEWPORT;
+    }
+}
+
 void DrawContext::ApplyDynamicState(const GraphicsPipeline& active) {
     vk::CommandBuffer cmd = host->HostCmd();
     const u32 count = active.viewport_count;
-    const bool lower_left = impl.device_window_origin.load(std::memory_order_relaxed) == 0;
+    const bool lower_left = fixed.window_origin == 0;
     if (lower_left != last_viewport_lower_left) {
         dynamic_dirty |= DIRTY_VIEWPORT;
         last_viewport_lower_left = lower_left;
@@ -2728,30 +2919,12 @@ void DrawContext::ApplyDynamicState(const GraphicsPipeline& active) {
         dynamic_dirty |= DIRTY_VIEWPORT | DIRTY_SCISSOR;
         last_viewport_count = count;
     }
-    const float surface_height = static_cast<float>(framebuffer_extent.height);
-    const bool invert_y = Debug::Get().flip_viewport;
     if (dynamic_dirty & DIRTY_VIEWPORT) {
         std::array<VkViewport, MAX_VIEWPORTS> vp{};
         for (u32 i = 0; i < count; ++i) {
-            const VC::DepthRange& depth = depth_ranges[i];
-            ViewportRect rect{0.0f, 0.0f, static_cast<float>(framebuffer_extent.width),
-                              surface_height};
-            if (viewports_set & (1u << i)) {
-                const VC::ViewportRect& r = viewports[i];
-                rect = {r.x, r.y, (std::max)(r.width, 1.0f), (std::max)(r.height, 1.0f)};
-            }
-            const ViewportRect placed = ToVulkanViewport(rect, lower_left, invert_y);
-            vp[i] = {
-                .x = placed.x,
-                .y = placed.y,
-                .width = placed.width,
-                .height = placed.height,
-                .minDepth = depth.near_plane,
-                .maxDepth = depth.far_plane,
-            };
-            if (const Rescale::Factor factor = PassFactor(); factor.Active()) {
-                vp[i] = Rescale::ScaleViewport(factor, vp[i]);
-            }
+            vp[i] = HostViewport(i);
+            vp[i].x += viewport_jitter[0];
+            vp[i].y += viewport_jitter[1];
         }
         cmd.SetViewport(0, std::span{vp.data(), count});
     }
@@ -2899,7 +3072,7 @@ std::optional<u32> DrawContext::ReadUniformWord(u32 stage, u32 slot, u32 byte_of
         return std::nullopt;
     }
     const u64 address = binding.address + byte_offset;
-    if (!inline_updates.empty()) {
+    if (!inline_updates.empty() && address < inline_end && address + sizeof(u32) > inline_begin) {
         for (auto it = inline_updates.rbegin(); it != inline_updates.rend(); ++it) {
             if (address >= it->address && address + sizeof(u32) <= it->address + it->size) {
                 u32 value;
@@ -2909,11 +3082,17 @@ std::optional<u32> DrawContext::ReadUniformWord(u32 stage, u32 slot, u32 byte_of
         }
     }
     u32 value = 0;
-    if (usnap.Active() && ReadSnapshotBytes(address, &value, sizeof(value))) {
-        return value;
+    const CachedBuffer& cached = uniform_cache[stage][slot];
+    if (usnap.Active()) {
+        if (const auto* bytes = usnap.CachedBytes(cached.snapshot_index, address, sizeof(value))) {
+            std::memcpy(&value, bytes, sizeof(value));
+            return value;
+        }
+        if (ReadSnapshotBytes(address, &value, sizeof(value))) {
+            return value;
+        }
     }
     bool read_ok = false;
-    const CachedBuffer& cached = uniform_cache[stage][slot];
     if (cached.ref.pool != nullptr && cached.address == binding.address &&
         cached.binding_size == binding.size && byte_offset + sizeof(u32) <= cached.ref.range &&
         cached.pool_gen == impl.pool_generation.load(std::memory_order_acquire) &&
@@ -2978,6 +3157,11 @@ bool DrawContext::PrepareDraw(u32 mode, u32 element_count, const IndexRange* ind
             hold = ~size_t{0};
         }
     } diag_hold_release{diag_hold};
+    const u32 window_origin = impl.device_window_origin.load(std::memory_order_relaxed);
+    if (fixed.window_origin != window_origin) {
+        fixed.window_origin = window_origin;
+        pipeline_dirty = true;
+    }
     bool awaiting_async = false;
     std::shared_ptr<GraphicsPipeline> active = ResolvePipeline(mode, element_count, awaiting_async);
     if (!active) {
@@ -3033,10 +3217,13 @@ bool DrawContext::PrepareDraw(u32 mode, u32 element_count, const IndexRange* ind
         host->HostUnsupported("Draw", "the bindless texture table cannot be created");
         return false;
     }
-    if (!active->mesh && (vertex_layout_dirty || vertex_input_read != active->attributes_read)) {
+    if (!active->mesh && (vertex_layout_dirty || vertex_input_read != active->attributes_read ||
+                          vertex_input_types != active->input_types)) {
         vertex_issues.clear();
-        BuildVertexInput(impl.device, fixed, active->attributes_read, vertex_input, vertex_issues);
+        BuildVertexInput(impl.device, fixed, active->attributes_read, active->input_types,
+                         vertex_input, vertex_issues);
         vertex_input_read = active->attributes_read;
+        vertex_input_types = active->input_types;
         vertex_layout_dirty = false;
         vertex_input_set = false;
         if (active->dynamic_vertex_input) {
@@ -3385,6 +3572,7 @@ bool DrawContext::PrepareDraw(u32 mode, u32 element_count, const IndexRange* ind
         vertex_input_set = true;
     }
     if (rasterize) {
+        NoteCameraMotion(mode);
         ApplyDynamicState(*active);
     }
     if (cs_mode == CostSplit::Mode::NoRaster) [[unlikely]] {
@@ -3420,6 +3608,13 @@ bool DrawContext::PrepareDraw(u32 mode, u32 element_count, const IndexRange* ind
             ++end;
         }
         cmd.BindVertexBuffers(s, end - s, buffers.data(), offsets.data());
+    }
+    if (!active->mesh && vertex_input.feeds_missing) {
+        const VkBuffer missing = resources.MissingInputBuffer();
+        if (!elide || !bound_state.TakeStream(MISSING_INPUT_BINDING, missing, 0)) {
+            const VkDeviceSize offset = 0;
+            cmd.BindVertexBuffers(MISSING_INPUT_BINDING, 1, &missing, &offset);
+        }
     }
     vertex_dirty = false;
     if (cs_mode == CostSplit::Mode::NoBind) [[unlikely]] {

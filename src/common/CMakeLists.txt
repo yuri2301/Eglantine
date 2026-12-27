@@ -93,6 +93,8 @@ add_library(
     free_region_manager.h
     fs/file.cpp
     fs/file.h
+    fs/file_lock.cpp
+    fs/file_lock.h
     fs/fs.cpp
     fs/fs.h
     fs/fs_paths.h
@@ -101,6 +103,8 @@ add_library(
     fs/fs_util.h
     fs/path_util.cpp
     fs/path_util.h
+    fs/profile_migration.cpp
+    fs/profile_migration.h
     hash.h
     heap_tracker.cpp
     heap_tracker.h
@@ -138,6 +142,10 @@ add_library(
     ${CMAKE_CURRENT_BINARY_DIR}/scm_rev.cpp
     scm_rev.h
     scope_exit.h
+    helper_team.cpp
+    helper_team.h
+    slim_mutex.cpp
+    slim_mutex.h
     spin_recursive_mutex.h
     scratch_buffer.h
     settings.cpp
@@ -179,6 +187,8 @@ add_library(
     swap.h
     thread.cpp
     thread.h
+    thread_cpu_clock.cpp
+    thread_cpu_clock.h
     driver_shader_cache.cpp
     driver_shader_cache.h
     adpf.cpp
@@ -208,18 +218,21 @@ add_library(
     fs/symlink.h fs/symlink.cpp
     cpu_features.cpp
     cpu_features.h
+    crash_record.cpp
+    crash_record.h
     httplib.h
     net/ca_store.h net/net.h net/net.cpp
     container/unordered_map.h container/unordered_set.h)
 
 set_source_files_properties(zbic_compression.cpp PROPERTIES
     INCLUDE_DIRECTORIES "${ZBIC_INCLUDE_DIR}"
-    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:AppleClang,Clang,GNU>:-Wno-unused-function;-Wno-missing-declarations;-Wno-shadow>;$<$<CXX_COMPILER_ID:MSVC>:/wd4505;/wd5245>")
+    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:AppleClang,Clang>:-Wno-unused-function;-Wno-missing-declarations;-Wno-shadow>;$<$<CXX_COMPILER_ID:MSVC>:/wd4505;/wd5245>")
 
-if (NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+if (NOT MSVC)
     target_sources(common PRIVATE boost_throw_exception.cpp)
     target_compile_options(common PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>)
     target_compile_options(common_exception_boundary PRIVATE -fexceptions)
+    set_property(SOURCE fs/profile_migration.cpp APPEND PROPERTY COMPILE_OPTIONS -fexceptions)
 endif()
 target_link_libraries(common PRIVATE common_exception_boundary)
 
@@ -274,12 +287,6 @@ else()
         COMPILE_OPTIONS
         "-Wno-implicit-fallthrough;-Wno-missing-declarations;-Wno-missing-field-initializers")
 
-    if(CXX_GCC AND CMAKE_BUILD_TYPE MATCHES "Debug")
-        set_property(
-            SOURCE stb.cpp
-            APPEND
-            PROPERTY COMPILE_OPTIONS ";-O2")
-    endif()
 endif()
 
 if(CXX_CLANG)

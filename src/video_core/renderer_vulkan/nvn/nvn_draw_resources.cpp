@@ -19,9 +19,11 @@
 #include "common/settings.h"
 #include "video_core/pipeline_cache_files.h"
 #include "video_core/renderer_vulkan/nvn/nvn_draw_resources.h"
+#include "video_core/renderer_vulkan/nvn/nvn_movie_network.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_discovery.h"
 #include "video_core/renderer_vulkan/nvn/nvn_sampler_aniso.h"
 #include "video_core/sampler_overrides.h"
+#include "video_core/upscaler.h"
 
 VideoCommon::NvnCacheTransition VideoCommon::ClearShaderCachesForNvn(
     const std::filesystem::path& title_dir, bool mario_kart_world) {
@@ -77,7 +79,6 @@ VideoCommon::NvnCacheTransition VideoCommon::ClearShaderCachesForNvn(
             nvn_files.push_back(it->path());
         }
     }
-    // The emulated GPU's caches take hours of play to build: they are set aside, not deleted.
     const auto backup_dir = title_dir / EMULATED_CACHE_BACKUP_SUBDIR;
     const auto set_aside = [&](const fs::path& path) {
         if (fs::is_directory(path, ec) || ec) {
@@ -215,6 +216,11 @@ DrawResources::DrawResources(Context::Impl& impl_)
     dummy_buffer = impl.CreateHostBuffer(DUMMY_BUFFER_SIZE, ARENA_USAGE, MemoryUsage::Upload);
     std::memset(dummy_buffer.Mapped().data(), 0, DUMMY_BUFFER_SIZE);
     dummy_buffer.Flush();
+    missing_input_buffer =
+        impl.CreateHostBuffer(sizeof(MISSING_INPUT_VALUE), ARENA_USAGE, MemoryUsage::Upload);
+    std::memcpy(missing_input_buffer.Mapped().data(), MISSING_INPUT_VALUE.data(),
+                sizeof(MISSING_INPUT_VALUE));
+    missing_input_buffer.Flush();
     sink_buffer =
         impl.CreateHostBuffer(SINK_SLICE_SIZE * SINK_SLICES, ARENA_USAGE, MemoryUsage::Upload);
     std::memset(sink_buffer.Mapped().data(), 0, SINK_SLICE_SIZE * SINK_SLICES);
@@ -465,6 +471,27 @@ void DrawResources::OnProgramCreated(const std::shared_ptr<const VC::ProgramDesc
         ParsedComputeControl parsed;
         parsed.clear_grass_counter = VC::IsMkwGrassCull(desc.code[STAGE_COMPUTE]);
         parsed.control = VC::ParseControl(desc.control[STAGE_COMPUTE], parsed.error);
+        if (!shader_refresh && cache_instance && hashes[STAGE_COMPUTE] != 0 && parsed.control &&
+            parsed.control->has_compute_counts) {
+            const auto& code = desc.code[STAGE_COMPUTE];
+            const size_t bytes = (std::min<size_t>)(code.size(), parsed.control->inst_bytes);
+            const bool tensor = VideoCore::Upscaler::CodeUsesTensorMath({code.data(), bytes});
+            const bool movie = IsMovieNetworkProgram(parsed.control->thread_group, tensor) &&
+                               cache_instance->Profile().support_cooperative_hmma;
+            if (movie) {
+                LOG_INFO(Render_Vulkan,
+                         "[nvn] movie network program {:016x} created: group {}x{}x{}, {} textures, "
+                         "{} images",
+                         hashes[STAGE_COMPUTE], parsed.control->thread_group[0],
+                         parsed.control->thread_group[1], parsed.control->thread_group[2],
+                         parsed.control->compute.texture_count,
+                         parsed.control->compute.image_count);
+            }
+            if (!tensor || movie) {
+                cache_instance->PrepareCompute(
+                    {hashes[STAGE_COMPUTE], &desc.control[STAGE_COMPUTE], &code}, program, movie);
+            }
+        }
         compute_controls[desc.serial] = std::move(parsed);
     }
 }
@@ -901,10 +928,12 @@ std::shared_ptr<ArenaChunk> DrawResources::AcquireArena(u64 min_size) {
 }
 
 void DrawResources::ReleaseArenas(std::vector<std::shared_ptr<ArenaChunk>>& chunks) {
-    std::scoped_lock lock{arena_mutex};
-    for (auto& chunk : chunks) {
-        if (chunk->size == ARENA_CHUNK_SIZE && free_arenas.size() < 8) {
-            free_arenas.push_back(std::move(chunk));
+    {
+        std::scoped_lock lock{arena_mutex};
+        for (auto& chunk : chunks) {
+            if (chunk->size == ARENA_CHUNK_SIZE && free_arenas.size() < 8) {
+                free_arenas.push_back(std::move(chunk));
+            }
         }
     }
     chunks.clear();
@@ -913,17 +942,31 @@ void DrawResources::ReleaseArenas(std::vector<std::shared_ptr<ArenaChunk>>& chun
 std::shared_ptr<ShadowChunk> DrawResources::AcquireShadow(u64 min_size) {
     {
         std::scoped_lock lock{shadow_mutex};
+        auto best = free_shadows.end();
         for (auto it = free_shadows.begin(); it != free_shadows.end(); ++it) {
-            if ((*it)->size >= min_size) {
-                std::shared_ptr<ShadowChunk> chunk = std::move(*it);
-                free_shadows.erase(it);
-                chunk->used = 0;
-                return chunk;
+            if ((*it)->size >= min_size &&
+                !(min_size <= SHADOW_KEEP_MAX && (*it)->size > SHADOW_KEEP_MAX) &&
+                (best == free_shadows.end() || (*it)->size < (*best)->size)) {
+                best = it;
+                if ((*it)->size == (std::max)(min_size, SHADOW_CHUNK_SIZE)) {
+                    break;
+                }
             }
+        }
+        if (best != free_shadows.end()) {
+            std::swap(*best, free_shadows.back());
+            auto chunk = std::move(free_shadows.back());
+            free_shadows.pop_back();
+            chunk->used = 0;
+            return chunk;
         }
     }
     auto chunk = std::make_shared<ShadowChunk>();
-    chunk->size = ((std::max)(min_size, SHADOW_CHUNK_SIZE) + 255) / 256 * 256;
+    const u64 granularity = impl.limited_amd_vram && min_size > SHADOW_KEEP_MAX
+                                ? SHADOW_CHUNK_SIZE
+                                : 256;
+    chunk->size = ((std::max)(min_size, SHADOW_CHUNK_SIZE) + granularity - 1) /
+                  granularity * granularity;
     try {
         chunk->buffer = impl.CreateHostBuffer(chunk->size, SHADOW_USAGE, MemoryUsage::DeviceLocal,
                                               AllocationKind::Shadow);
@@ -937,18 +980,21 @@ std::shared_ptr<ShadowChunk> DrawResources::AcquireShadow(u64 min_size) {
 }
 
 void DrawResources::ReleaseShadows(std::vector<std::shared_ptr<ShadowChunk>>& chunks) {
-    std::scoped_lock lock{shadow_mutex};
-    u64 free_bytes = 0;
-    for (const auto& existing : free_shadows) {
-        free_bytes += existing->size;
-    }
-    for (auto& chunk : chunks) {
-        if (chunk->size <= SHADOW_KEEP_MAX && free_shadows.size() < MAX_FREE_SHADOWS &&
-            free_bytes + chunk->size <= MAX_FREE_SHADOW_BYTES) {
-            free_bytes += chunk->size;
-            free_shadows.push_back(std::move(chunk));
-        } else {
-            counters.shadow_chunks_destroyed.fetch_add(1, std::memory_order_relaxed);
+    {
+        std::scoped_lock lock{shadow_mutex};
+        u64 free_bytes = 0;
+        for (const auto& existing : free_shadows) {
+            free_bytes += existing->size;
+        }
+        for (auto& chunk : chunks) {
+            const u64 keep_max = impl.limited_amd_vram ? (u64{64} << 20) : SHADOW_KEEP_MAX;
+            if (chunk->size <= keep_max && free_shadows.size() < MAX_FREE_SHADOWS &&
+                free_bytes + chunk->size <= MAX_FREE_SHADOW_BYTES) {
+                free_bytes += chunk->size;
+                free_shadows.push_back(std::move(chunk));
+            } else {
+                counters.shadow_chunks_destroyed.fetch_add(1, std::memory_order_relaxed);
+            }
         }
     }
     chunks.clear();
@@ -997,10 +1043,12 @@ std::shared_ptr<vk::DescriptorPool> DrawResources::AcquireDescriptorPool(u32 max
 
 void DrawResources::ReleaseDescriptorPools(
     std::vector<std::shared_ptr<vk::DescriptorPool>>& pools) {
-    std::scoped_lock lock{descriptor_pool_mutex};
-    for (auto& pool : pools) {
-        if (pool && free_descriptor_pools.size() < MAX_FREE_DESCRIPTOR_POOLS) {
-            free_descriptor_pools.push_back(std::move(pool));
+    {
+        std::scoped_lock lock{descriptor_pool_mutex};
+        for (auto& pool : pools) {
+            if (pool && free_descriptor_pools.size() < MAX_FREE_DESCRIPTOR_POOLS) {
+                free_descriptor_pools.push_back(std::move(pool));
+            }
         }
     }
     pools.clear();

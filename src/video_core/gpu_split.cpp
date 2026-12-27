@@ -811,10 +811,12 @@ YUZU_NO_INLINE size_t GpuSplit::ExecuteImpl(const u64* entry, size_t words) {
                 }
                 if (count > 1) {
                     Nx2Profile::Scope method_scope{Nx2Profile::Zone::Method};
+                    std::array<u32, 64> values;
                     for (size_t i = 0; i < count; ++i) {
-                        compute->CallMethod(*system, method, static_cast<u32>(entry[i] >> 32),
-                                            i + 1 == count);
+                        values[i] = static_cast<u32>(entry[i] >> 32);
                     }
+                    compute->CallMultiMethod(*system, method, values.data(),
+                                             static_cast<u32>(count), static_cast<u32>(count));
                     return count;
                 }
             }
@@ -858,6 +860,10 @@ YUZU_NO_INLINE size_t GpuSplit::ExecuteImpl(const u64* entry, size_t words) {
         constexpr u32 cb_data = MAXWELL3D_REG_INDEX(const_buffer.buffer);
         if (method - cb_data < 16 && (head & HasSegment) == 0 &&
             Nx2Perf::On(Nx2Perf::Opt::CbBatch)) {
+            std::array<u32, Maxwell3D::MaxConstBufferBatch> methods;
+            std::array<u32, Maxwell3D::MaxConstBufferBatch> arguments;
+            methods[0] = method;
+            arguments[0] = argument;
             u32 count = 1;
             while (count < Maxwell3D::MaxConstBufferBatch && count < words) {
                 const u64 next = entry[count];
@@ -867,13 +873,16 @@ YUZU_NO_INLINE size_t GpuSplit::ExecuteImpl(const u64* entry, size_t words) {
                     (next & HasSegment) != 0 || next_method - cb_data >= 16) {
                     break;
                 }
+                methods[count] = next_method;
+                arguments[count] = static_cast<u32>(next >> 32);
                 ++count;
             }
             maxwell3d->ConsumeSink(*system);
             if (count == 1) {
                 maxwell3d->CallMethodBackExecutable(*system, method, argument, true);
             } else {
-                maxwell3d->ReplayConstBufferWords(*system, std::span{entry, count});
+                maxwell3d->CallConstBufferWords(*system, methods.data(), arguments.data(),
+                                                count);
             }
             return count;
         }

@@ -61,10 +61,8 @@ jobs:
           # This fork only ships Windows builds.
           - platform: windows-x86_64
             runner: windows-2025
-          - platform: windows-x86_64-pgo
-            runner: windows-2025
-            pgo: true
-            mingw: true
+          # The MinGW PGO build is gone: Eglantine now needs clang-cl on Windows, and its profile
+          # predates VTX-HLE.
 
     steps:
       - name: Check out source
@@ -431,7 +429,7 @@ jobs:
               throw "build/release/bin/$exe was not produced"
             }
           }
-          windeployqt --release --no-translations build/release/bin/pitoco.exe
+          windeployqt --release --no-translations --qmldir src/yuzu/qml build/release/bin/pitoco.exe
 
       # A dynamic MinGW build is not portable on its own: windeployqt6 brings the Qt libraries and
       # plugins, then every non-system DLL the binaries and those plugins pull in gets copied next to
@@ -645,8 +643,7 @@ jobs:
 
           | Build Type | Standard | PGO (Recommended) | Notes |
           | --- | --- | --- | --- |
-          | amd64 / x86_64 (MSVC) | [MSVC zip](${base}/pitoco-windows-x86_64.zip) | | Use if you run into graphical issues on other builds |
-          | amd64 / x86_64 (MinGW) | | [PGO zip](${base}/pitoco-windows-x86_64-pgo.zip) | Built with MinGW clang; bundles its own DLLs, no Visual C++ redistributable needed |
+          | amd64 / x86_64 | [zip](${base}/pitoco-windows-x86_64.zip) | | Built with clang-cl for Comet Lake (AVX2) |
 
           ## macOS
 

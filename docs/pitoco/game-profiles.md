@@ -81,7 +81,10 @@ Open rendering issue: "trees" at the horizon look wrong. It is not the Forest Te
 
 ## Donkey Kong Bananza (040074A01BF12000)
 
-- Development has been on hold since November 5, and there is no profile this month.
+- There is no profile this month. The only session on file is 2.5 minutes on the emulated GPU before 0.5.5: 31.7 fps on average, 18.3 at the lowest.
+- **Resolution:** the game scales its own resolution by the GPU time it reads. On the emulated GPU it reads none and stays at its maximum (2880x1620 in the town). On VTX-HLE with the GPU clock on Normal it follows the real GPU time, down to 1440x810 with its upscaler, or DLSS, on top. Boost and Overclock divide that time by 4 and 16, which holds the resolution up again.
+- **Preset (0.5.6):** Graphics path **VTX-HLE (NVN)** and CPU accuracy **Auto**, next to GPU clock Normal.
+- **Terrain copies (0.5.5):** upstream's `da51bbbf72` no longer downloads a texture that a copy overwrites whole. Upstream measured 27.9 to 43.5 fps in the opening tunnel, on its own PC.
 - Pitoco waits for each Bananza frame (`frames_ahead` 0). Running ahead rewrote data the GPU thread was still reading, which caused freezes, crashes and rubber-banding.
 - It shares the same paths as the other two games: split GPU threads, the same back-thread costs, and heavy compute (voxel destruction).
 - Before work resumes, it needs one profiled session, like the other two games.
@@ -214,3 +217,11 @@ What changes:
 - **From upstream's nightly:** semaphore waits settle without emptying the GPU thread's queue (`584e6c62f1`, `620731c6ae`), and an attachment that a draw also samples is copied only where it changed (`ea3771743c`).
 - **Preset:** CPU accuracy **Auto**.
 - **Log:** a line reports when the game's sound wasn't ready in time.
+
+## Mario Kart World and Bananza on upstream's December 26 version (0.5.6)
+
+Pitoco merges Eglantine `322ea6472d`. The batch after it did not link when it was checked.
+
+- **Replay thread (13–20 ms per frame in the December 23 session):** command lists are expanded on several threads, submission moves to the encoder thread, and uniform pages that are rewritten all the time are no longer write-protected. The reserved replay core only applies to CPUs with performance and efficiency cores, so not to this one.
+- **Shaders:** programs are prepared when the game creates them and recorded pipelines are rebuilt in the order the game loads them. The cache format changes from 20 to 22, but the separate recording of seen pipelines keeps its format, so they are rebuilt from it.
+- **Unready draws:** upstream now waits for a draw that shades an earlier depth pass. Pitoco leaves Mario Kart World out of that, so a race doesn't stop for new pipelines.

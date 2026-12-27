@@ -321,6 +321,33 @@ TEST_CASE("Maxwell3D constant buffer word runs match single CallMethod writes",
     }
 }
 
+TEST_CASE("Maxwell3D batched constant buffer words flush deferred draws in every shadow mode",
+          "[video_core][maxwell_fast_method]") {
+    Fixture f;
+    constexpr u32 subsequent = 1u << 26;
+    const std::array<u32, 4> methods{CbData, CbData + 3, CbData + 1, CbData + 2};
+    const std::array<u32, 4> arguments{0x11223344, 0x55667788, 0x99aabbcc, 0xddeeff00};
+    for (const u32 control : {0U, 1U, 2U, 3U}) {
+        CAPTURE(control);
+        f.Call(ShadowControl, control, true);
+        for (const u32 begin : {4U, subsequent | 1U, subsequent | 1U}) {
+            f.Call(DrawBegin, begin, true);
+            f.Call(MAXWELL3D_REG_INDEX(vertex_buffer.first), 0, true);
+            f.Call(MAXWELL3D_REG_INDEX(vertex_buffer.count), 3, true);
+            f.Call(DrawEnd, 0, true);
+        }
+        REQUIRE(f.slow.draw_manager.HasDeferredDraw());
+        REQUIRE(f.fast.draw_manager.HasDeferredDraw());
+        for (size_t i = 0; i < methods.size(); ++i) {
+            f.slow.CallMethod(f.system, methods[i], arguments[i], true);
+        }
+        f.fast.CallConstBufferWords(f.system, methods.data(), arguments.data(),
+                                    static_cast<u32>(methods.size()));
+        REQUIRE_FALSE(f.fast.draw_manager.HasDeferredDraw());
+        f.Compare();
+    }
+}
+
 TEST_CASE("Maxwell3D state method runs match single CallMethod writes",
           "[video_core][maxwell_fast_method]") {
     Fixture f;

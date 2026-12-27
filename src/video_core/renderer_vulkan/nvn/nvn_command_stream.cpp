@@ -3,6 +3,7 @@
 
 #include "video_core/renderer_vulkan/nvn/nvn_command_stream.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstring>
@@ -17,6 +18,7 @@
 #include "common/logging.h"
 #include "common/progress_counter.h"
 #include "common/thread.h"
+#include "video_core/renderer_vulkan/nvn/nvn_debug.h"
 
 namespace Vulkan::Nvn {
 
@@ -121,6 +123,12 @@ public:
         }
     }
 
+    void Kick() {
+        if (cursor) {
+            Publish();
+        }
+    }
+
 private:
     void Publish() {
         chunks[tail % CHUNKS].used = std::exchange(cursor, 0);
@@ -189,6 +197,14 @@ struct CommandStream::Impl {
 
     static void VKAPI_CALL CopyBuffer(VkCommandBuffer cmd, VkBuffer src, VkBuffer dst, u32 count,
                                       const VkBufferCopy* regions) {
+        constexpr u32 limit = static_cast<u32>(MAX_DATA / sizeof(VkBufferCopy));
+        if (count > limit) {
+            for (u32 first = 0; first < count; first += limit) {
+                Array<&DispatchTable::vkCmdCopyBuffer>((std::min)(limit, count - first),
+                                                       regions + first, cmd, src, dst);
+            }
+            return;
+        }
         Array<&DispatchTable::vkCmdCopyBuffer>(count, regions, cmd, src, dst);
     }
 
@@ -559,6 +575,24 @@ const vk::DeviceDispatch& CommandStream::Dispatch(const vk::DeviceDispatch& dire
 void CommandStream::Drain() {
     if (auto* const stream = Impl::current) {
         stream->queue.Drain();
+    }
+}
+
+bool CommandStream::Active() {
+    return Impl::current != nullptr;
+}
+
+void CommandStream::Defer(void (*fn)(void*, void*), void* first, void* second) {
+    if (auto* const stream = Impl::current) {
+        stream->queue.Record([=](const std::byte*) { fn(first, second); });
+    } else {
+        fn(first, second);
+    }
+}
+
+void CommandStream::Kick() {
+    if (auto* const stream = Impl::current) {
+        stream->queue.Kick();
     }
 }
 

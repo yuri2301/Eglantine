@@ -69,6 +69,14 @@ public:
         return unique_identifier;
     }
 
+    MaxwellDeviceMemoryManager& DeviceMemory() noexcept {
+        return memory;
+    }
+
+    const MaxwellDeviceMemoryManager& DeviceMemory() const noexcept {
+        return memory;
+    }
+
     void BindRasterizer(VideoCore::RasterizerInterface* rasterizer);
 
     [[nodiscard]] std::optional<DAddr> GpuToCpuAddress(GPUVAddr addr) const {

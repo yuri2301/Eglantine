@@ -16,6 +16,9 @@ endfunction()
 
 get_timestamp(BUILD_DATE)
 
+file(READ "${CMAKE_SOURCE_DIR}/VERSION" EGLANTINE_BASE_VERSION)
+string(STRIP "${EGLANTINE_BASE_VERSION}" EGLANTINE_BASE_VERSION)
+
 if (DEFINED GIT_RELEASE)
     set(BUILD_VERSION "${GIT_TAG}")
     set(GIT_REFSPEC "${GIT_RELEASE}")
@@ -26,7 +29,6 @@ else()
     set(IS_DEV_BUILD true)
 endif()
 
-# Pitoco releases: 0.<build / 10>.<build % 10> beta, set by the release workflow (build 19 = 0.1.9).
 if (DEFINED ENV{PITOCO_VERSION})
     set(BUILD_VERSION "$ENV{PITOCO_VERSION} beta")
 endif()

@@ -106,9 +106,6 @@ public:
         device_lost = false;
         if (!OpenBackend()) {
             device_lost = true;
-            // A PC without a usable microphone fails every time. Each try makes the system's audio
-            // service open a device while the game's sound plays, so space them out. Output is
-            // still retried every second.
             if (type == StreamType::In) {
                 open_delay = (std::min)(open_delay * 2, std::chrono::seconds{60});
                 next_open = now + open_delay;

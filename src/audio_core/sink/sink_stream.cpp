@@ -285,7 +285,6 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
     gap_window_frames += num_frames;
     gap_frames += num_frames - guest_frames_elapsed;
     if (gap_window_frames >= TargetSampleRate * 10) {
-        // Under 20 ms is a buffer settling, not something heard.
         if (gap_frames * 50 >= TargetSampleRate) {
             LOG_INFO(Audio, "{}: no sound from the game was ready for {} ms of the last {} s", name,
                      gap_frames * 1000 / TargetSampleRate, gap_window_frames / TargetSampleRate);
