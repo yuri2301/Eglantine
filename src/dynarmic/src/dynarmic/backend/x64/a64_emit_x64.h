@@ -116,6 +116,9 @@ public:
     void EmitPatchJmp(const IR::LocationDescriptor& target_desc, CodePtr target_code_ptr = nullptr) override;
     void EmitPatchMovRcx(CodePtr target_code_ptr = nullptr) override;
     void EmitUnlinkedExit(const IR::LocationDescriptor& target_desc);
+    Xbyak::Reg8 check_bit_register;
+    const u8* check_bit_start = nullptr;
+    const u8* check_bit_end = nullptr;
     void EmitLinkedExit(const IR::LocationDescriptor& target_desc, PatchKind kind);
     void EmitLinkJump(PatchKind kind, CodePtr record, CodePtr target_code_ptr);
 
@@ -130,6 +133,7 @@ public:
     ::Common::unordered_set<DoNotFastmemMarker> do_not_fastmem;
     boost::container::stable_vector<Xbyak::Label> shared_labels;
     const void* terminal_handler_pop_rsb_hint = nullptr;
+    const void* push_rsb = nullptr;
     const void* terminal_handler_fast_dispatch_hint = nullptr;
     FastDispatchEntry& (*fast_dispatch_table_lookup)(u64) = nullptr;
     A64::Jit* jit_interface = nullptr;

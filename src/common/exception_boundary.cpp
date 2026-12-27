@@ -44,6 +44,15 @@ std::optional<std::string> TryGetHostTimeZone() {
     return std::nullopt;
 }
 
+bool TryAppendBackgroundText(std::string& pending, std::string_view text) noexcept {
+    try {
+        pending.append(text);
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 [[noreturn]] void ThrowUnicodeConversionError(const char* message) {
     throw std::range_error{message};
 }

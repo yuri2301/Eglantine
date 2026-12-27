@@ -69,6 +69,8 @@ public:
 
     Dynarmic::CodePage cached_code_page;
     u64 last_code_addr = u64(-1);
+    u64 cached_code_generation{};
+    std::atomic<u64> code_generation{};
     ArmDynarmic64& m_parent;
     Core::Memory::Memory& m_memory;
     u64 m_tpidrro_el0{};
@@ -111,6 +113,7 @@ public:
     void InvalidateCacheRange(u64 addr, std::size_t size) override;
     void RequestStallHalt() override;
     bool CompileAhead() override;
+    void HelpWhileStalled();
 
 protected:
     const Kernel::DebugWatchpoint* HaltedWatchpoint() const override;

@@ -215,6 +215,7 @@ void Context::Impl::ArmPoolMirrorPages(Pool& pool, u64 first_page, u64 last_page
         if (run_count != 0) {
             const u64 byte_offset = run_begin * Pool::MIRROR_PAGE;
             const u64 byte_size = (std::min)(run_count * Pool::MIRROR_PAGE, pool.size - byte_offset);
+            const Common::FrameStats::CountedTime timing{Common::FrameStats::Counter::PageArm};
             memory->Arm(pool.mirror_track, pool.address + byte_offset, byte_size);
             run_count = 0;
         }

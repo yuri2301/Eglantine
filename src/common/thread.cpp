@@ -971,9 +971,11 @@ RaisableThread::~RaisableThread() {
     }
 }
 
-void RaisableThread::Raise() {
-    if (handle != nullptr && previous < THREAD_PRIORITY_ABOVE_NORMAL) {
-        SetThreadPriority(handle, THREAD_PRIORITY_ABOVE_NORMAL);
+void RaisableThread::Raise(ThreadPriority priority) {
+    const int wanted = priority == ThreadPriority::High ? THREAD_PRIORITY_ABOVE_NORMAL
+                                                        : THREAD_PRIORITY_NORMAL;
+    if (handle != nullptr && previous < wanted) {
+        SetThreadPriority(handle, wanted);
     }
 }
 
@@ -985,7 +987,7 @@ void RaisableThread::Restore() {
 #else
 RaisableThread::RaisableThread() = default;
 RaisableThread::~RaisableThread() = default;
-void RaisableThread::Raise() {}
+void RaisableThread::Raise(ThreadPriority) {}
 void RaisableThread::Restore() {}
 #endif
 

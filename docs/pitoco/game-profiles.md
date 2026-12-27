@@ -220,8 +220,21 @@ What changes:
 
 ## Mario Kart World and Bananza on upstream's December 26 version (0.5.6)
 
-Pitoco merges Eglantine `322ea6472d`. The batch after it did not link when it was checked.
+Pitoco merges Eglantine `3ba7eb8f37` (December 27).
 
 - **Replay thread (13–20 ms per frame in the December 23 session):** command lists are expanded on several threads, submission moves to the encoder thread, and uniform pages that are rewritten all the time are no longer write-protected. The reserved replay core only applies to CPUs with performance and efficiency cores, so not to this one.
 - **Shaders:** programs are prepared when the game creates them and recorded pipelines are rebuilt in the order the game loads them. The cache format changes from 20 to 22, but the separate recording of seen pipelines keeps its format, so they are rebuilt from it.
-- **Unready draws:** upstream now waits for a draw that shades an earlier depth pass. Pitoco leaves Mario Kart World out of that, so a race doesn't stop for new pipelines.
+- **Unready draws:** upstream leaves out a whole shape, its depth pass included, while its pipeline is built, but still makes Mario Kart World wait. Pitoco leaves shapes out there too, so a race doesn't stop for new pipelines.
+
+## Ocarina of Time on the third 0.5.5 test build (December 27)
+
+| Stretch | Average | Fence wait |
+| --- | --- | --- |
+| 1055–1580 s | 57 fps | 12 ms |
+| 1950–2905 s, taken to be Hyrule Field on Epona | 30 fps | 29 ms |
+
+- **Freezes:** the longest wait for a pipeline fell from 4.8 s to 0.53 s. Every draw that still waited had an occlusion count running.
+- **RAM:** Windows reported low memory in part of the slow stretch, but 24–26 fps also occurred with memory free and no pipeline built. It is not the main cause.
+- **The path's own limit:** upstream measured 34.2 to 36.9 presents/s in Hyrule Field on the emulated GPU (RTX 4060 Laptop), with the batching that 0.5.6 adds. On VTX-HLE its field route rose from 25.0 to 29.3, so switching path does not help there yet.
+- **CPU or graphics card:** 0.5.6 logs the CPU time of both GPU threads and the time from the last one to the frame's fence, so the next session answers this.
+- **Logs:** 0.5.6 keeps the last six logs before the current one instead of one.

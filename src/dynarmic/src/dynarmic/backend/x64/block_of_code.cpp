@@ -41,6 +41,7 @@
 namespace Dynarmic::Backend::X64 {
 
 const Xbyak::Reg64 BlockOfCode::ABI_JIT_PTR = HostLocToReg64(Dynarmic::Backend::X64::ABI_JIT_PTR);
+const Xbyak::RegExp BlockOfCode::JIT_STATE = ABI_JIT_PTR - JIT_STATE_BIAS;
 #ifdef _WIN32
 const Xbyak::Reg64 BlockOfCode::ABI_RETURN = HostLocToReg64(Dynarmic::Backend::X64::ABI_RETURN);
 const Xbyak::Reg64 BlockOfCode::ABI_PARAM1 = HostLocToReg64(Dynarmic::Backend::X64::ABI_PARAM1);
@@ -346,7 +347,7 @@ void BlockOfCode::GenRunCode(std::function<void(BlockOfCode&)> rcp) {
 
     ABI_PushCalleeSaveRegistersAndAdjustStack(*this, sizeof(StackLayout));
 
-    mov(ABI_JIT_PTR, ABI_PARAM1);
+    lea(ABI_JIT_PTR, ptr[ABI_PARAM1 + JIT_STATE_BIAS]);
     mov(rbx, ABI_PARAM2);
     SetFramePointer();
 
@@ -358,7 +359,7 @@ void BlockOfCode::GenRunCode(std::function<void(BlockOfCode&)> rcp) {
 
     rcp(*this);
 
-    cmp(dword[ABI_JIT_PTR + jsi.offsetof_halt_reason], 0);
+    cmp(dword[JIT_STATE + jsi.offsetof_halt_reason], 0);
     jne(return_to_caller_mxcsr_already_exited, T_NEAR);
 
     SwitchMxcsrOnEntry();
@@ -369,7 +370,7 @@ void BlockOfCode::GenRunCode(std::function<void(BlockOfCode&)> rcp) {
 
     ABI_PushCalleeSaveRegistersAndAdjustStack(*this, sizeof(StackLayout));
 
-    mov(ABI_JIT_PTR, ABI_PARAM1);
+    lea(ABI_JIT_PTR, ptr[ABI_PARAM1 + JIT_STATE_BIAS]);
     SetFramePointer();
 
     if (cb.enable_cycle_counting) {
@@ -379,9 +380,9 @@ void BlockOfCode::GenRunCode(std::function<void(BlockOfCode&)> rcp) {
 
     rcp(*this);
 
-    cmp(dword[ABI_JIT_PTR + jsi.offsetof_halt_reason], 0);
+    cmp(dword[JIT_STATE + jsi.offsetof_halt_reason], 0);
     jne(return_to_caller_mxcsr_already_exited, T_NEAR);
-    lock(); or_(dword[ABI_JIT_PTR + jsi.offsetof_halt_reason], u32(HaltReason::Step));
+    lock(); or_(dword[JIT_STATE + jsi.offsetof_halt_reason], u32(HaltReason::Step));
 
     SwitchMxcsrOnEntry();
     jmp(ABI_PARAM2);
@@ -390,7 +391,7 @@ void BlockOfCode::GenRunCode(std::function<void(BlockOfCode&)> rcp) {
     align();
     return_from_run_code[0] = getCurr<const void*>();
 
-    cmp(dword[ABI_JIT_PTR + jsi.offsetof_halt_reason], 0);
+    cmp(dword[JIT_STATE + jsi.offsetof_halt_reason], 0);
     jne(return_to_caller);
     if (cb.enable_cycle_counting) {
         cmp(qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_remaining)], 0);
@@ -402,7 +403,7 @@ void BlockOfCode::GenRunCode(std::function<void(BlockOfCode&)> rcp) {
     align();
     return_from_run_code[MXCSR_ALREADY_EXITED] = getCurr<const void*>();
 
-    cmp(dword[ABI_JIT_PTR + jsi.offsetof_halt_reason], 0);
+    cmp(dword[JIT_STATE + jsi.offsetof_halt_reason], 0);
     jne(return_to_caller_mxcsr_already_exited);
     if (cb.enable_cycle_counting) {
         cmp(qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_remaining)], 0);
@@ -430,7 +431,7 @@ void BlockOfCode::GenRunCode(std::function<void(BlockOfCode&)> rcp) {
     }
 
     xor_(eax, eax);
-    xchg(dword[ABI_JIT_PTR + jsi.offsetof_halt_reason], eax);
+    xchg(dword[JIT_STATE + jsi.offsetof_halt_reason], eax);
 
     ABI_PopCalleeSaveRegistersAndAdjustStack(*this, sizeof(StackLayout));
     ret();
@@ -440,22 +441,22 @@ void BlockOfCode::GenRunCode(std::function<void(BlockOfCode&)> rcp) {
 
 void BlockOfCode::SwitchMxcsrOnEntry() {
     stmxcsr(dword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, save_host_MXCSR)]);
-    ldmxcsr(dword[ABI_JIT_PTR + jsi.offsetof_guest_MXCSR]);
+    ldmxcsr(dword[JIT_STATE + jsi.offsetof_guest_MXCSR]);
 }
 
 void BlockOfCode::SwitchMxcsrOnExit() {
-    stmxcsr(dword[ABI_JIT_PTR + jsi.offsetof_guest_MXCSR]);
+    stmxcsr(dword[JIT_STATE + jsi.offsetof_guest_MXCSR]);
     ldmxcsr(dword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, save_host_MXCSR)]);
 }
 
 void BlockOfCode::EnterStandardASIMD() {
-    stmxcsr(dword[ABI_JIT_PTR + jsi.offsetof_guest_MXCSR]);
-    ldmxcsr(dword[ABI_JIT_PTR + jsi.offsetof_asimd_MXCSR]);
+    stmxcsr(dword[JIT_STATE + jsi.offsetof_guest_MXCSR]);
+    ldmxcsr(dword[JIT_STATE + jsi.offsetof_asimd_MXCSR]);
 }
 
 void BlockOfCode::LeaveStandardASIMD() {
-    stmxcsr(dword[ABI_JIT_PTR + jsi.offsetof_asimd_MXCSR]);
-    ldmxcsr(dword[ABI_JIT_PTR + jsi.offsetof_guest_MXCSR]);
+    stmxcsr(dword[JIT_STATE + jsi.offsetof_asimd_MXCSR]);
+    ldmxcsr(dword[JIT_STATE + jsi.offsetof_guest_MXCSR]);
 }
 
 void BlockOfCode::UpdateTicks() {

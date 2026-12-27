@@ -10,6 +10,7 @@
 add_library(core STATIC
     arm/arm_interface.cpp
     arm/arm_interface.h
+    arm/stall_gate.h
     arm/debug.cpp
     arm/debug.h
     arm/exclusive_monitor.cpp

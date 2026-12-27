@@ -47,6 +47,9 @@ public:
                                  VkPipelineCache pipeline_cache,
                                  const std::shared_ptr<const void>& shaders);
 
+    [[nodiscard]] u32 MissingParts(const VkGraphicsPipelineCreateInfo& ci,
+                                   const std::shared_ptr<const void>& shaders);
+
     struct PartCounts {
         u64 ready{};
         u64 compiled{};
@@ -79,7 +82,8 @@ private:
                                     VkPipelineCache pipeline_cache,
                                     const std::shared_ptr<const void>& shaders,
                                     bool cached_parts_only, Common::ThreadWorker* part_workers,
-                                    bool* all_cached, bool warming);
+                                    bool* all_cached, bool warming,
+                                    u32* missing_parts = nullptr);
 
     VkPipeline GetLibrary(Key key, const VkGraphicsPipelineCreateInfo& part_ci,
                           VkPipelineCache pipeline_cache,

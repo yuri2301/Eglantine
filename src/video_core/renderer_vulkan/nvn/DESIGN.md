@@ -2216,7 +2216,24 @@ graphics pipeline create info), `nvn_pipeline_disk.*` (file format), `nvn_pipeli
     waits: skipping it loses state, not a frame of geometry. So does an opaque draw that tests depth
     without writing it (`ShadesEarlierDepth`): it colours a shape an earlier depth pass already laid
     down, and skipping it shows whatever the target held before (OoT's characters turned solid
-    white at a scene cut). Otherwise a draw with a depth target
+    white at a scene cut). It may skip when `AbsentShapes` (nvn_absent_shapes.h) finds the depth
+    draw of the same shape: the pair is matched by the draw arguments, the index buffer (or first
+    vertex stream) and the depth target's size. While a colour
+    pipeline is awaited, or when a submission has new programs, `FindAbsentShapes` reads the
+    submission before it is replayed and hides the shape of every such draw whose pipeline is not
+    ready, so `LeavesOutDepthPass` leaves out the depth draw of the same frame. A missed colour draw
+    also hides its shape in the next frame, for depth and colour in different submissions. If the
+    depth was already drawn, the shape is uncoloured in that frame. After two such frames in a row
+    the depth draws with the same program and buffer are left out, after three all depth draws of
+    that program into a target of that size, except shapes whose colour draw the scan found ready.
+    The scan takes 3 ms per frame at most. A target with a skipped draw that is not redrawn but
+    still used more than four frames later is logged, and its size needs a history from then on.
+    `HoldSceneStart` (nvn_pipeline_backlog.h `SceneStart`) treats a scene start differently: when
+    fewer than 10 of the last 30 frames had half as many draws as this submission, it requests every
+    missing pipeline of the submission at once and, from 16 on, waits for them together before the
+    replay: 8 s at most when `Common::Loading::Active()` held within the last second, else 100 ms.
+    In play, `UrgentQueue` orders awaited pipelines by target size and element
+    count, and every compile worker takes the most urgent one first. Otherwise a draw with a depth target
     may skip, and a depth-less draw only when it has more than 6 elements; a depth-less draw of
     <= 6 vertices/indices (a fullscreen pass) and a depth-less indirect or mesh draw (counted 0)
     wait, as they often build a texture the game never draws again (OoT's first gameplay frame
@@ -2361,7 +2378,11 @@ graphics pipeline create info), `nvn_pipeline_disk.*` (file format), `nvn_pipeli
     compute program goes straight to an idle thread of `prompt_workers`, otherwise to this queue.
     `CompileClaims` keeps one driver compile per compute shader in flight: a dispatch waits for it
     and raises its thread priority, then creates its own pipeline from the driver cache.
-    A quarter of the hardware threads (1 to 4) work on it.
+    A quarter of the hardware threads (1 to 4) work on it, half of them (1 to 8) in
+    light frames, three quarters (1 to 12) while the loading signal is on. A worker above the limit stops after its current program.
+  - **Loading signal** (`common/loading_signal.*`): each present reports the draw and dispatch
+    totals. The signal turns on after 0.5 s in which each frame has at most 64 draws and no
+    dispatch, and off after 15 other frames in a row. It only changes how many background workers run.
   - **Recorded pipelines:** the portable recording is rebuilt by the loader in the order
     `RecipeSchedule` gives: first the entries whose programs the game has all created (the last
     batch of created programs first, each batch in the order of first use; up to 4 at a time), then the others (up to 2). The interface warmup

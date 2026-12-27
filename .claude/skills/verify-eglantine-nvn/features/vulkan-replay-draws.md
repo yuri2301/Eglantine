@@ -8,7 +8,8 @@
 - Draws and pass state: `nvn_draw.cpp`, `nvn_draw.h`, `nvn_draw_clear.cpp`,
   `nvn_draw_descriptors.cpp`, `nvn_draw_indirect.cpp`,
   `nvn_draw_mesh.cpp`, `nvn_draw_resources.cpp`, `nvn_draw_shadow.cpp`,
-  `nvn_draw_plan.h`, `nvn_pass_state.h`, `nvn_vertex_stage.h`,
+  `nvn_draw_plan.h`, `nvn_target_history.h`, `nvn_absent_shapes.h`,
+  `nvn_pipeline_backlog.h`, `nvn_pass_state.h`, `nvn_vertex_stage.h`,
   `nvn_vertex_stage_gpu.*`, `nvn_mesh_indirect.*`, `nvn_quad_indirect.*`,
   `nvn_alias_gpu.*`, `nvn_bindless.*`
 - Sync and hazards: `nvn_barrier.h`, `nvn_barrier_track.h`, `nvn_gpu_writes.h`,
@@ -51,6 +52,8 @@ feature. Pure state/planning/layout tests run on CPU.
   switches, merged barriers, inline uniform updates, 3D slice targets, window
   origin viewport/winding, block views of compressed textures. GPU cases skip
   without a Vulkan device or native BC4 images.
+- `src/tests/nvn/binding_repeats.cpp`: `[nvn][binding-repeats]` CPU-only
+  comparison of the bindings of one draw in 64 with the draw before it.
 - `src/tests/nvn/barrier_track.cpp`: `[nvn][barrier]` CPU-only barrier tracker
   and pass-read tracker cases: read/write conflicts, disjoint and adjacent
   ranges, bucket collisions, barrier reset, write-back chains, copy-in

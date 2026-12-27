@@ -247,6 +247,7 @@ add_library(video_core STATIC
     renderer_vulkan/vk_raw_coverage.h
     renderer_vulkan/vk_viewport_scale.h
     renderer_vulkan/nvn/nvn_alias_gpu.cpp
+    renderer_vulkan/nvn/nvn_absent_shapes.h
     renderer_vulkan/nvn/nvn_alias_gpu.h
     renderer_vulkan/nvn/nvn_fsr3_gpu.cpp
     renderer_vulkan/nvn/nvn_fsr3_gpu.h
@@ -259,6 +260,7 @@ add_library(video_core STATIC
     renderer_vulkan/nvn/nvn_scaled_copy.cpp
     renderer_vulkan/nvn/nvn_scaled_copy.h
     renderer_vulkan/nvn/nvn_barrier_track.h
+    renderer_vulkan/nvn/nvn_binding_repeats.h
     renderer_vulkan/nvn/nvn_command_stream.cpp
     renderer_vulkan/nvn/nvn_command_stream.h
     renderer_vulkan/nvn/nvn_compute.cpp
@@ -290,6 +292,7 @@ add_library(video_core STATIC
     renderer_vulkan/nvn/nvn_draw_log.cpp
     renderer_vulkan/nvn/nvn_draw_mesh.cpp
     renderer_vulkan/nvn/nvn_draw_plan.h
+    renderer_vulkan/nvn/nvn_pipeline_backlog.h
     renderer_vulkan/nvn/nvn_draw_resources.cpp
     renderer_vulkan/nvn/nvn_draw_resources.h
     renderer_vulkan/nvn/nvn_draw_shadow.cpp
@@ -324,6 +327,7 @@ add_library(video_core STATIC
     renderer_vulkan/nvn/nvn_pipeline_disk.cpp
     renderer_vulkan/nvn/nvn_pipeline_disk.h
     renderer_vulkan/nvn/nvn_pipeline_gpl.cpp
+    renderer_vulkan/nvn/nvn_pipeline_warmup.cpp
     renderer_vulkan/nvn/nvn_input_use.cpp
     renderer_vulkan/nvn/nvn_program_warmup.cpp
     renderer_vulkan/nvn/nvn_compute_chain.h
@@ -357,6 +361,7 @@ add_library(video_core STATIC
     renderer_vulkan/nvn/nvn_sparse_layout.h
     renderer_vulkan/nvn/nvn_storage.cpp
     renderer_vulkan/nvn/nvn_texture_layout.cpp
+    renderer_vulkan/nvn/nvn_target_history.h
     renderer_vulkan/nvn/nvn_texture_layout.h
     renderer_vulkan/nvn/nvn_uniform_snapshot.cpp
     renderer_vulkan/nvn/nvn_uniform_snapshot.h
@@ -493,6 +498,8 @@ add_library(video_core STATIC
     shader_handle_program.h
     shader_notify.cpp
     shader_notify.h
+    shader_warm/library_programs.cpp
+    shader_warm/library_programs.h
     shader_warm/shader_archives.cpp
     shader_warm/shader_archives.h
     shader_warm/shader_warm_builder.cpp

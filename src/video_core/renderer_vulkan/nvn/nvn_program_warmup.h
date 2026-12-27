@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -22,6 +23,14 @@
 
 namespace Vulkan::Nvn::Detail {
 
+[[nodiscard]] constexpr size_t LibraryWorkerShare(size_t loading_workers) {
+    return loading_workers <= 2 ? 0 : (std::max)(size_t{1}, loading_workers / 4);
+}
+
+[[nodiscard]] constexpr size_t LiveLibraryWorkerShare(size_t live_workers, bool large_program) {
+    return large_program && live_workers >= 4 ? 1 : 0;
+}
+
 class ProgramWarmup {
 public:
     using Clock = std::chrono::steady_clock;
@@ -36,11 +45,19 @@ public:
         Stages stages;
         std::shared_ptr<const void> owner;
         Recipe recipe;
+        std::optional<Clock::time_point> created{};
     };
 
     struct ComputeWork {
         StageProgram program;
         std::shared_ptr<const void> owner;
+        std::optional<Clock::time_point> created{};
+    };
+
+    struct SlowUse {
+        u64 geometry{};
+        u64 fragment{};
+        Clock::duration after{};
     };
 
     struct FirstUses {
@@ -58,8 +75,17 @@ public:
         u64 released{};
     };
 
+    struct LateUse {
+        u64 geometry{};
+        u64 fragment{};
+        u64 age_ms{};
+        u64 library_started{};
+    };
+
     struct Activity {
         std::atomic<u64> yielded_ns{};
+        std::atomic<u64> translate_ns{};
+        std::atomic<u64> build_ns{};
         std::atomic<u64> hold_waits{};
         std::atomic<u64> hold_wait_ns{};
         std::atomic<u64> hold_wait_longest_ns{};
@@ -76,6 +102,14 @@ public:
                         bool first = false);
     [[nodiscard]] std::optional<Work> Next();
     [[nodiscard]] std::optional<ComputeWork> NextCompute();
+
+    std::optional<Clock::time_point> FinishSlow(const Stages& stages, Clock::time_point finished);
+    [[nodiscard]] std::vector<SlowUse> TakeSlowUses() {
+        return std::exchange(slow_uses, {});
+    }
+    void CountLibraryCompute() {
+        ++library_started;
+    }
 
     [[nodiscard]] bool Ready() const {
         return !first_compute.empty() || !pending_compute.empty() ||
@@ -102,10 +136,15 @@ public:
         return std::exchange(uses_changed, false);
     }
 
+    [[nodiscard]] std::vector<LateUse> TakeLateUses() {
+        return std::exchange(late_uses, {});
+    }
+
 private:
     static constexpr size_t MAX_OBSERVATIONS = 16384;
     static constexpr size_t MAX_PROGRAMS = 16384;
     static constexpr size_t MAX_CHOICES = 8;
+    static constexpr size_t MAX_LATE_USES = 256;
     static constexpr size_t MAX_RECIPES = 3;
     static constexpr size_t SCAN_LIMIT = 64;
     static constexpr size_t VERTEX_TYPES = 8;
@@ -137,26 +176,60 @@ private:
     using Choices = std::vector<Choice>;
     using Program = std::array<u64, STAGE_COUNT>;
 
+    struct Shape {
+        u64 geometry{};
+        u64 fragment{};
+        u64 pass{};
+        bool small{};
+    };
+    struct ShapeUse {
+        u32 created{};
+        u32 drawn{};
+
+        [[nodiscard]] float DrawnShare(float expected, float weight) const {
+            return (static_cast<float>(drawn) + weight * expected) /
+                   (static_cast<float>(created) + weight);
+        }
+    };
+    struct ShapeUses {
+        ShapeUse* geometry{};
+        ShapeUse* fragment{};
+        ShapeUse* pass{};
+        bool small{};
+        const float* nearness{};
+
+        [[nodiscard]] float Likelihood() const;
+    };
+
     struct Candidate {
         Stages stages;
         std::weak_ptr<const void> owner;
         std::optional<Signature> signature;
         u64 order{};
+        ShapeUses uses{};
+        float rank{};
     };
     struct Queue {
+        struct List {
+            std::map<u64, Candidate> by_order;
+            std::set<std::pair<float, u64>> by_rank;
+        };
+
         void Push(Candidate candidate);
         [[nodiscard]] Candidate Pop();
+        void RankAgain();
+        [[nodiscard]] float HighestRank() const;
 
         [[nodiscard]] size_t Size() const {
-            return mesh.size() + other.size();
+            return mesh.by_order.size() + other.by_order.size();
         }
         [[nodiscard]] bool Empty() const {
             return Size() == 0;
         }
 
-        std::map<u64, Candidate> mesh;
-        std::map<u64, Candidate> other;
-        bool oldest_next{};
+        List mesh;
+        List other;
+        bool newest_taken{};
     };
     struct History {
         std::optional<Clock::time_point> created;
@@ -169,6 +242,10 @@ private:
         Stages latest_stages{};
         std::weak_ptr<const void> latest_owner;
         bool queued{};
+        u64 position{};
+        std::optional<Clock::time_point> slow_finished;
+        std::optional<Clock::time_point> first_used;
+        u64 library_before{};
     };
     struct Selection {
         std::vector<Recipe> recipes;
@@ -177,6 +254,7 @@ private:
     struct Observation {
         Program program;
         Signature signature;
+        Shape shape;
         Recipe recipe;
         Clock::time_point time;
     };
@@ -184,11 +262,13 @@ private:
         Stages stages;
         std::weak_ptr<const void> owner;
         Clock::time_point time;
+        Shape shape{};
     };
     struct ComputeCandidate {
         StageProgram program;
         std::weak_ptr<const void> owner;
         bool first{};
+        Clock::time_point created{};
     };
     struct Correction {
         Program program;
@@ -212,6 +292,9 @@ private:
     [[nodiscard]] static bool IsGraphicsProgram(const Stages& stages);
     [[nodiscard]] static Program Identify(const Stages& stages);
     [[nodiscard]] static Signature Describe(const Stages& stages);
+    [[nodiscard]] static Shape ShapeOf(const Stages& stages);
+    [[nodiscard]] ShapeUses UsesOf(const Shape& shape);
+    void NoteDrawnPosition(u64 position);
     [[nodiscard]] static Interface<16> Locations(Interface<16> key);
     [[nodiscard]] static Output OutputOf(const Signature& signature);
     [[nodiscard]] static bool ReadsLocation(const Signature& signature, u32 location);
@@ -221,6 +304,9 @@ private:
     [[nodiscard]] std::optional<Recipe> BorrowRecipe(const Output& output) const;
     [[nodiscard]] Selection Select(const Signature& signature) const;
     void UseCommonVertexTypes(const Signature& signature, Recipe& recipe) const;
+    [[nodiscard]] static Recipe Adjusted(const History& history, Recipe recipe, bool feeds);
+    [[nodiscard]] bool TriedFirstChoice(const History& history, const Signature& signature,
+                                        const Selection& selection) const;
     [[nodiscard]] std::shared_ptr<const void> Revive(Candidate& candidate);
     [[nodiscard]] std::optional<Work> Take(Candidate candidate);
 
@@ -231,13 +317,21 @@ private:
     std::array<std::array<u32, VERTEX_TYPES>, MAX_VERTEX_ATTRIBUTES> location_types{};
     std::set<Program> observed;
     std::map<Program, History> programs;
+    std::vector<LateUse> late_uses;
+    std::vector<SlowUse> slow_uses;
     Queue pending;
     Queue guesses;
     Queue alternates;
     std::deque<Candidate> settled;
     bool feeds_missing_inputs{};
+    std::map<u64, ShapeUse> geometry_shapes;
+    std::map<u64, ShapeUse> fragment_shapes;
+    std::map<u64, ShapeUse> passes;
+    std::map<u64, float> nearness;
+    bool shapes_drawn{};
     bool profiles_changed{};
     u64 last_order{};
+    u64 library_started{};
     FirstUses first_uses;
     bool uses_changed{};
 

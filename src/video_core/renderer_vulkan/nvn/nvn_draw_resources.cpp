@@ -297,6 +297,9 @@ void DrawResources::OpenCache(u64 title_id, const std::array<u8, 32>& build_id) 
     options.shader_notify = impl.options.shader_notify;
     options.load_progress = impl.options.load_progress;
     options.raw_miss_reporting = true;
+    if (!shader_refresh) {
+        options.library_programs = impl.options.library_programs;
+    }
     if (options.async_compile) {
         LOG_INFO(Render_Vulkan,
                  "[nvn] asynchronous shaders on: run-time pipeline compiles run on workers; the "
@@ -435,14 +438,22 @@ void DrawResources::NoteAsyncSkips(u64 present) {
     if (draws == noted_draw_skips) {
         return;
     }
+    const u64 absent = counters.shapes_absent.load(std::memory_order_relaxed);
+    const u64 open = counters.shapes_left_open.load(std::memory_order_relaxed);
+    const u64 depth_passes = counters.depth_passes_left_out.load(std::memory_order_relaxed);
     counters.frames_with_async_skips.fetch_add(1, std::memory_order_relaxed);
     constexpr u64 MAX_LINES = 6000;
     if (async_skip_lines < MAX_LINES) {
         ++async_skip_lines;
         LOG_INFO(Render_Vulkan,
-                 "[nvn] async pipelines: present {}: {} draws skipped awaiting a pipeline", present,
-                 draws - noted_draw_skips);
+                 "[nvn] async pipelines: present {}: {} draws skipped awaiting a pipeline, {} of "
+                 "them with their depth pass left out and {} with it drawn; {} depth draws left out",
+                 present, draws - noted_draw_skips, absent - noted_shapes_absent,
+                 open - noted_shapes_left_open, depth_passes - noted_depth_passes);
     }
+    noted_shapes_absent = absent;
+    noted_shapes_left_open = open;
+    noted_depth_passes = depth_passes;
     noted_draw_skips = draws;
 }
 

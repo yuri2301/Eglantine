@@ -132,7 +132,7 @@ public:
     RaisableThread(const RaisableThread&) = delete;
     RaisableThread& operator=(const RaisableThread&) = delete;
 
-    void Raise();
+    void Raise(ThreadPriority priority = ThreadPriority::High);
     void Restore();
 
 private:

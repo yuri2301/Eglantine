@@ -6650,6 +6650,108 @@ TEST_CASE("nvn memory: lazy STORAGE_BIT and format-list upgrade preserves conten
     }
 }
 
+TEST_CASE("nvn memory: early backing leaves GPU-only pools and later guest writes alone",
+          "[nvn][memory][pool]") {
+    auto vulkan = MakeHeadlessVulkan();
+    if (!vulkan) {
+        SKIP("no Vulkan device");
+    }
+    constexpr u64 VISIBLE_VA = 0x5000'0000;
+    constexpr u64 GPU_VA = 0x7000'0000;
+    FakeMemory memory;
+    u8* const guest = memory.Add(VISIBLE_VA, 16_MiB, 65536);
+    memory.Add(GPU_VA, 16_MiB);
+    Nvn::Context::Impl impl(*vulkan->device, vulkan->submit_mutex, nullptr,
+                            {.allow_host_import = true, .background_backing = false});
+    impl.guest.store(&memory);
+    impl.CreatePoolNow({.serial = 1, .guest_address = VISIBLE_VA, .size = 16_MiB,
+                        .flags = POOL_CPU_CACHED});
+    impl.CreatePoolNow({.serial = 2, .guest_address = GPU_VA, .size = 16_MiB,
+                        .flags = POOL_CPU_NO_ACCESS});
+    const auto visible = impl.pools.at(1);
+    const auto gpu_only = impl.pools.at(2);
+    REQUIRE_FALSE(impl.PrepareGuestVisibleBacking(*gpu_only));
+    REQUIRE(gpu_only->pending.load());
+    if (!impl.PrepareGuestVisibleBacking(*visible) ||
+        visible->backing != Nvn::Pool::Backing::Imported) {
+        SKIP("the device does not import guest memory");
+    }
+    REQUIRE_FALSE(visible->upload_pending);
+    REQUIRE(visible->host == guest);
+    REQUIRE_FALSE(impl.PrepareGuestVisibleBacking(*visible));
+}
+
+TEST_CASE("nvn memory: a texture read from a pool that is not uploaded leaves the pool pending",
+          "[nvn][memory][pool]") {
+    auto vulkan = MakeHeadlessVulkan();
+    if (!vulkan) {
+        SKIP("no Vulkan device");
+    }
+    constexpr u64 GPU_VA = 0x3000'0000;
+    constexpr u64 REFERENCE_VA = 0x4000'0000;
+    constexpr u64 OUT_VA = 0x5000'0000;
+    constexpr u64 SECOND = 4_MiB;
+    constexpr u64 CLEARED = 7_MiB;
+    constexpr u32 WIDTH = 1024;
+    constexpr u32 HEIGHT = 512;
+    constexpr size_t BYTES = size_t{WIDTH} * HEIGHT * 4;
+    FakeMemory memory;
+    u8* const source = memory.Add(GPU_VA, 8_MiB);
+    u8* const reference = memory.Add(REFERENCE_VA, 8_MiB);
+    u8* const result = memory.Add(OUT_VA, 4_MiB);
+    const auto fill = [&](u64 begin, u64 size, u32 seed) {
+        u32 value = seed;
+        for (u64 i = begin; i < begin + size; ++i) {
+            value = value * 1664525u + 1013904223u;
+            source[i] = static_cast<u8>(value >> 24);
+        }
+        std::memcpy(reference + begin, source + begin, size);
+    };
+    fill(0, 8_MiB, 1);
+    Nvn::Context context(*vulkan->device, vulkan->submit_mutex, nullptr,
+                         {.allow_host_import = false, .background_backing = true});
+    context.SetGuestMemory(&memory);
+    context.CreatePool({.serial = 1, .guest_address = GPU_VA, .size = 8_MiB,
+                        .flags = POOL_CPU_NO_ACCESS});
+    context.CreatePool({.serial = 2, .guest_address = REFERENCE_VA, .size = 8_MiB,
+                        .flags = POOL_CPU_CACHED});
+    context.CreatePool({.serial = 3, .guest_address = OUT_VA, .size = 4_MiB,
+                        .flags = POOL_CPU_CACHED});
+    for (int i = 0; i < 500 && context.DescribeState().find("pool_MB=0 ") != std::string::npos;
+         ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{2});
+    }
+    REQUIRE(context.DescribeState().find("pool_MB=0 ") == std::string::npos);
+    u64 seq = 0;
+    u64 serial = 10;
+    const auto read = [&](u64 pool, u64 offset, u32 width, u32 height) {
+        context.CreateTexture(MakeTexture(++serial, pool, offset, NVN_FORMAT_RGBA8, width, height));
+        std::memset(result, 0xCD, BYTES);
+        std::vector<u64> list;
+        Push(list, VC::Op::CopyTextureToBuffer, CopyToBuffer(OUT_VA, serial, width, height));
+        Run(context, seq, std::move(list));
+        return std::vector<u8>(result, result + BYTES);
+    };
+    const auto matches = [&](u64 offset, u32 width, u32 height) {
+        return read(1, offset, width, height) == read(2, offset, width, height);
+    };
+    CHECK(matches(0, WIDTH, HEIGHT));
+    fill(SECOND, 4_MiB, 2);
+    CHECK(matches(0, HEIGHT, WIDTH));
+    std::vector<u64> list;
+    Push(list, VC::Op::ClearBuffer,
+         VC::ClearBufferPayload{.address = GPU_VA + CLEARED, .size = 256, .value = 0x11223344u});
+    Run(context, seq, std::move(list));
+    CHECK(matches(SECOND, WIDTH, HEIGHT));
+    std::vector<u64> copies;
+    Push(copies, VC::Op::CopyBufferToBuffer,
+         VC::CopyBufferToBufferPayload{.src = GPU_VA + CLEARED, .dst = OUT_VA, .size = 512});
+    Run(context, seq, std::move(copies));
+    CHECK(std::ranges::all_of(std::span{reinterpret_cast<const u32*>(result), 64},
+                              [](u32 value) { return value == 0x11223344u; }));
+    CHECK(std::memcmp(result + 256, source + CLEARED + 256, 256) == 0);
+}
+
 TEST_CASE("nvn memory: Compressible CpuNoAccess pool defers VkBuffer backing until buffer use",
           "[nvn][memory][pool]") {
     auto vulkan = MakeHeadlessVulkan();

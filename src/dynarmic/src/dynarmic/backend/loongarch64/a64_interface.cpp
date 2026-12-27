@@ -269,6 +269,10 @@ bool Jit::IsExecuting() const {
     return impl->IsExecuting();
 }
 
+bool Jit::HasBlock(std::uint64_t) const {
+    return false;
+}
+
 bool Jit::CompileAhead(std::uint64_t) {
     return false;
 }

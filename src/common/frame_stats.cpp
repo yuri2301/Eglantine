@@ -9,6 +9,7 @@
 #include <cstring>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -16,6 +17,7 @@
 
 #include <fmt/format.h>
 
+#include "common/background_writer.h"
 #include "common/logging.h"
 
 namespace Common::FrameStats {
@@ -48,6 +50,7 @@ double NanosecondsPerTick() {
 }
 
 constexpr size_t CauseCount = static_cast<size_t>(Cause::Count);
+constexpr size_t CounterCount = static_cast<size_t>(Counter::Count);
 constexpr u32 WindowPresents = 600;
 
 struct State {
@@ -56,6 +59,7 @@ struct State {
     std::chrono::steady_clock::time_point first{};
     std::chrono::steady_clock::time_point last{};
     std::array<u64, CauseCount> last_stall{};
+    std::array<u64, CounterCount> last_counters{};
     u64 presents{};
     std::vector<u32> window;
     std::array<u64, CauseCount> slow_ns{};
@@ -63,6 +67,7 @@ struct State {
     std::array<u64, CauseCount> window_ns{};
     u64 lost_33_us{};
     std::ofstream csv;
+    std::optional<BackgroundWriter> csv_writer;
 };
 
 constexpr u32 AlwaysOnWindowPresents = 300;
@@ -143,9 +148,6 @@ void FlushWindow(State& state) {
     state.slow_frames.fill(0);
     state.window_ns.fill(0);
     state.lost_33_us = 0;
-    if (state.csv.is_open()) {
-        state.csv.flush();
-    }
 }
 
 }
@@ -156,6 +158,7 @@ std::atomic<u64> g_last_present_ns{};
 const bool g_enabled = Env() != nullptr;
 const double g_ns_per_tick = NanosecondsPerTick();
 std::array<std::atomic<u64>, CauseCount> g_stall_ns{};
+std::array<std::atomic<u64>, CounterCount> g_counters{};
 std::atomic<u64> g_present_crop{};
 }
 
@@ -300,6 +303,11 @@ void OnPresent(std::chrono::steady_clock::time_point now) {
     for (size_t i = 0; i < CauseCount; ++i) {
         stall[i] = Detail::g_stall_ns[i].load(std::memory_order_relaxed);
     }
+    std::array<u64, CounterCount> counters{};
+    for (size_t i = 0; i < CounterCount; ++i) {
+        const u64 total = Detail::g_counters[i].load(std::memory_order_relaxed);
+        counters[i] = total - std::exchange(state.last_counters[i], total);
+    }
     ++state.presents;
     if (!state.started) {
         state.started = true;
@@ -310,16 +318,27 @@ void OnPresent(std::chrono::steady_clock::time_point now) {
         if (env != nullptr && std::strcmp(env, "1") != 0) {
             state.csv.open(env, std::ios::trunc);
             if (state.csv) {
-                state.csv << "present,t_ms,dt_us";
+                std::string header = "present,t_ms,dt_us";
                 for (const char* name : CauseNames) {
-                    state.csv << ',' << name;
+                    header += ',';
+                    header += name;
                 }
-                state.csv << ",crop_width,crop_height\n";
+                header += ",crop_width,crop_height";
+                for (const char* name : CounterNames) {
+                    header += ',';
+                    header += name;
+                }
+                header += '\n';
+                state.csv_writer.emplace([&state](std::string_view text, u64) {
+                    state.csv.write(text.data(), static_cast<std::streamsize>(text.size()));
+                    state.csv.flush();
+                });
+                state.csv_writer->Append(header);
             } else {
                 LOG_ERROR(Core, "[framestats] cannot open {}", env);
             }
         }
-        LOG_INFO(Core, "[framestats] enabled{}", state.csv.is_open() ? fmt::format(", csv {}", env) : "");
+        LOG_INFO(Core, "[framestats] enabled{}", state.csv_writer ? fmt::format(", csv {}", env) : "");
         return;
     }
     const u32 dt_us = static_cast<u32>(
@@ -339,18 +358,20 @@ void OnPresent(std::chrono::steady_clock::time_point now) {
             state.slow_frames[i] += delta[i] * 4 >= static_cast<u64>(dt_us) * 1000;
         }
     }
-    if (state.csv.is_open()) {
-        state.csv << state.presents << ','
-                  << std::chrono::duration_cast<std::chrono::milliseconds>(now - state.first).count()
-                  << ',' << dt_us;
+    if (state.csv_writer) {
+        std::string row = fmt::format(
+            "{},{},{}", state.presents,
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - state.first).count(), dt_us);
         for (size_t i = 0; i < CauseCount; ++i) {
-            state.csv << ',' << delta[i] / 1000;
+            row += fmt::format(",{}", delta[i] / 1000);
         }
         const u64 crop = Detail::g_present_crop.load(std::memory_order_relaxed);
-        state.csv << ',' << (crop >> 32) << ',' << static_cast<u32>(crop) << '\n';
-        if (state.presents % 8 == 0 || dt_us > 33'333) {
-            state.csv.flush();
+        row += fmt::format(",{},{}", crop >> 32, static_cast<u32>(crop));
+        for (size_t i = 0; i < CounterCount; ++i) {
+            row += fmt::format(",{}", CounterForCsv(static_cast<Counter>(i), counters[i]));
         }
+        row += '\n';
+        state.csv_writer->Append(row);
     }
     if (state.window.size() >= WindowPresents) {
         FlushWindow(state);
@@ -364,8 +385,6 @@ u64 PresentCount() {
 u64 LastPresentNs() noexcept {
     return Detail::g_last_present_ns.load(std::memory_order_relaxed);
 }
-
-
 
 void DumpNow(const std::filesystem::path& directory) {
     if (!Detail::g_enabled) {

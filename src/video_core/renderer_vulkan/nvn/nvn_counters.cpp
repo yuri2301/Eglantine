@@ -10,6 +10,8 @@
 #include <string_view>
 
 #include "common/assert.h"
+#include "common/frame_stats.h"
+#include "common/loading_signal.h"
 #include "common/logging.h"
 #include "common/settings.h"
 #include "core/det_mode.h"
@@ -690,8 +692,12 @@ void CounterEngine::Complete(CounterFlight* reports, GpuSpanFlight* spans,
             const auto end_ticks = ReadTicks(spans->queries, span.end);
             if (begin_ticks && end_ticks) {
                 const s64 begin_ns = GpuNanoseconds(*begin_ticks);
-                report_clock.NoteGpuSpan(static_cast<u64>(begin_ns),
-                                         static_cast<u64>(GpuNanoseconds(*end_ticks)));
+                const s64 end_ns = GpuNanoseconds(*end_ticks);
+                report_clock.NoteGpuSpan(static_cast<u64>(begin_ns), static_cast<u64>(end_ns));
+                const u64 busy_ns =
+                    gpu_busy.Add(static_cast<u64>(begin_ns), static_cast<u64>(end_ns));
+                Common::FrameStats::Count(Common::FrameStats::Counter::GpuBusy, busy_ns);
+                Common::Loading::NoteGpuBusy(busy_ns);
             }
         }
         spans->spans.clear();

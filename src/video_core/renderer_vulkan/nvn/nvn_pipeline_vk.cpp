@@ -395,7 +395,7 @@ void PipelineCache::Impl::FillStages(PipelineBase& pipeline,
 std::shared_ptr<GraphicsPipeline> PipelineCache::Impl::AssembleGraphics(
     const GraphicsFixedState& state, const RenderPassKey& targets,
     const std::array<const StageArtifact*, GRAPHICS_STAGE_COUNT>& stages,
-    const std::shared_ptr<ShaderSet>& gpl_set, Assembly mode) {
+    const std::shared_ptr<ShaderSet>& gpl_set, Assembly mode, u32* missing_parts) {
     try {
         auto pipeline = std::make_shared<GraphicsPipeline>();
         pipeline->render_pass = GetRenderPass(targets);
@@ -543,12 +543,25 @@ std::shared_ptr<GraphicsPipeline> PipelineCache::Impl::AssembleGraphics(
             }
             return nullptr;
         }
+        const bool ready_only = mode == Assembly::LinkReady || mode == Assembly::ProbeReady;
+        if (ready_only) {
+            const u32 missing = library_cache->MissingParts(description.ci, library_owner);
+            if (missing_parts != nullptr) {
+                *missing_parts = missing;
+            }
+            if (missing != 0) {
+                return nullptr;
+            }
+            if (mode == Assembly::ProbeReady) {
+                return pipeline;
+            }
+        }
         if (gpl_set) {
             try {
                 bool cached = false;
                 auto* workers_for_parts = mode == Assembly::Live ? part_workers.get() : nullptr;
                 pipeline->pipeline = library_cache->Link(description.ci, *vk_cache, library_owner,
-                                                         false, workers_for_parts, &cached);
+                                                         ready_only, workers_for_parts, &cached);
                 if (pipeline->pipeline && cached) {
                     ++stat_gpl_cached_links;
                 }
@@ -556,6 +569,9 @@ std::shared_ptr<GraphicsPipeline> PipelineCache::Impl::AssembleGraphics(
                 NoteIssue(fmt::format("pipeline: library link failed, compiling whole: {}",
                                       FirstLine(e.what())));
                 pipeline->pipeline = vk::Pipeline{};
+            }
+            if (ready_only && !pipeline->pipeline) {
+                return nullptr;
             }
             pipeline->fast_linked = static_cast<bool>(pipeline->pipeline);
             if (pipeline->fast_linked) {

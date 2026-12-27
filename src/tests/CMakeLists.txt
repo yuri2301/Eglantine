@@ -76,8 +76,10 @@ add_executable(tests
     common/event.cpp
     common/fibers.cpp
     common/frame_stats.cpp
+    common/loading_signal.cpp
     common/game_presets.cpp
     common/settings_restart.cpp
+    common/background_writer.cpp
     common/host_memory.cpp
     common/page_table.cpp
     common/progress_counter.cpp
@@ -241,6 +243,7 @@ add_executable(tests
     nvn/present_chain.cpp
     nvn/present_pacing.cpp
     nvn/queue_sync.cpp
+    nvn/binding_repeats.cpp
     nvn/raw_global.cpp
     nvn/recorder.cpp
     nvn/rescale.cpp
@@ -296,7 +299,7 @@ if (ENABLE_SCARLETNX)
 endif()
 
 if (ARCHITECTURE_x86_64)
-    target_sources(tests PRIVATE core/dynarmic.cpp)
+    target_sources(tests PRIVATE core/dynarmic.cpp core/stall_gate.cpp)
     target_link_libraries(tests PRIVATE dynarmic::dynarmic)
 endif()
 

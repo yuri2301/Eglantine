@@ -67,6 +67,8 @@ add_library(
     atomic_ops.h
     bit_field.h
     bit_util.h
+    background_writer.cpp
+    background_writer.h
     bounded_threadsafe_queue.h
     progress_counter.h
     cityhash.cpp
@@ -162,6 +164,8 @@ add_library(
     vtx_hle_settings.h
     frame_stats.cpp
     frame_stats.h
+    loading_signal.cpp
+    loading_signal.h
     diag_request.cpp
     diag_request.h
     diag_image.cpp

@@ -17,6 +17,7 @@
 #include <fmt/ranges.h>
 
 #include "common/diag_request.h"
+#include "common/frame_stats.h"
 #include "common/game_presets.h"
 #include "common/assert.h"
 #include "common/logging.h"
@@ -303,6 +304,14 @@ Context::Impl::Impl(const Device& device_, std::mutex& submit_mutex_,
     trim_legacy = options.storage_trim_legacy.value_or(Debug::Get().trim_legacy);
     barrier_merge =
         BarrierMergeMask(options.barrier_merge.value_or(Debug::Get().try_barrier_merge));
+    if (pool_mirror_mode != 0) {
+        write_back_merge_future = std::async(std::launch::async, [this] {
+            Common::SetCurrentThreadName("NvnMergeInit");
+            Common::SetCurrentThreadPriority(Common::ThreadPriority::Low);
+            auto merge = std::make_unique<WriteBackMerge>();
+            return merge->Init(device) ? std::move(merge) : nullptr;
+        });
+    }
     astc_gpu_enabled = AstcGpuDecoder::Supported(device);
     if (astc_gpu_enabled) {
         astc_decoder_future = std::async(std::launch::async, [this] {
@@ -740,6 +749,9 @@ Context::Impl::~Impl() {
             }
         }
         commands.clear();
+    }
+    if (write_back_merge_future.valid()) {
+        write_back_merge_future.wait();
     }
     if (astc_decoder_future.valid()) {
         astc_decoder_future.wait();
@@ -1389,8 +1401,9 @@ VertexStageGpu* Context::Impl::VertexStage() {
 
 WriteBackMerge* Context::Impl::WriteBackMerger() {
     if (!write_back_merge && !write_back_merge_failed) {
-        auto merge = std::make_unique<WriteBackMerge>();
-        if (merge->Init(device)) {
+        auto merge = write_back_merge_future.valid() ? write_back_merge_future.get()
+                                                     : std::make_unique<WriteBackMerge>();
+        if (merge && merge->Init(device)) {
             merge->SetLineMode(Debug::Get().try_wb_lines != 0, Debug::Get().try_wb_lines);
             if (Debug::Get().wb_monitor) {
                 try {
@@ -1872,6 +1885,7 @@ void Context::Impl::CompleteMain() {
                 stats.reported_frames_slow.fetch_add(frame.reported_ns > SLOW_FRAME_NS ? 1 : 0,
                                                      std::memory_order_relaxed);
                 stats.reported_span_ns.fetch_add(frame.elapsed_ns, std::memory_order_relaxed);
+                Common::FrameStats::Count(Common::FrameStats::Counter::GpuSpan, frame.elapsed_ns);
                 stats.reported_idle_ns.fetch_add(frame.idle_ns, std::memory_order_relaxed);
                 stats.reported_gpu_ns.fetch_add(frame.reported_ns, std::memory_order_relaxed);
             }
@@ -2043,7 +2057,8 @@ void Context::Impl::CompleteMain() {
 Context::Context(const Device& device, Scheduler& scheduler, PresentManager& present_manager,
                  Core::Frontend::EmuWindow& render_window, VideoCore::ShaderNotify& shader_notify,
                  VideoCore::LoadProgressSink& load_progress,
-                 std::function<void()> on_queue_submit)
+                 std::function<void()> on_queue_submit,
+                 VideoCommon::ShaderWarm::LibraryProgramSource library_programs)
     : impl{std::make_unique<Impl>(
           device, scheduler.submit_mutex,
           std::make_unique<PresentManagerTarget>(device, present_manager, render_window),
@@ -2051,7 +2066,8 @@ Context::Context(const Device& device, Scheduler& scheduler, PresentManager& pre
               .in_pass_queries = Settings::values.nvn_in_pass_queries.GetValue(),
               .shader_notify = &shader_notify,
               .load_progress = &load_progress,
-              .on_queue_submit = std::move(on_queue_submit)},
+              .on_queue_submit = std::move(on_queue_submit),
+              .library_programs = std::move(library_programs)},
           std::make_unique<PresentFrameGen>())} {
 }
 

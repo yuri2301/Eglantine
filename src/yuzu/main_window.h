@@ -291,6 +291,8 @@ private:
     void PreventOSSleep();
     void AllowOSSleep();
 
+    Core::SystemResultStatus LoadSystem(const std::string& path,
+                                        Service::AM::FrontendAppletParameters& params);
     bool LoadROM(const QString& filename, Service::AM::FrontendAppletParameters params,
                  const std::optional<std::filesystem::path>& pending_savestate = std::nullopt,
                  bool strict_savestate = false);

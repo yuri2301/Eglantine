@@ -233,6 +233,9 @@ struct DrawCounters {
     std::atomic<u64> draws{};
     std::atomic<u64> draws_skipped{};
     std::atomic<u64> draws_skipped_async{};
+    std::atomic<u64> shapes_absent{};
+    std::atomic<u64> shapes_left_open{};
+    std::atomic<u64> depth_passes_left_out{};
     std::atomic<u64> pass_begins{};
     std::atomic<u64> sampled_in_general{};
     std::atomic<u64> feedback_overlapping{};
@@ -314,6 +317,9 @@ struct DrawResources {
     DrawCounters counters;
     void NoteAsyncSkips(u64 present);
     u64 noted_draw_skips{};
+    u64 noted_shapes_absent{};
+    u64 noted_shapes_left_open{};
+    u64 noted_depth_passes{};
     u64 async_skip_lines{};
 
     struct FrameTrace {

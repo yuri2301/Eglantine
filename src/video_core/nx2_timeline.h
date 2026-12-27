@@ -20,7 +20,7 @@ namespace VideoCommon::Nx2Timeline {
 [[nodiscard]] inline bool Enabled() {
     static const bool enabled = [] {
         const char* value = std::getenv("EDEN_NX2_TIMELINE");
-        return value != nullptr && value[0] == '1';
+        return value == nullptr || value[0] != '0';
     }();
     return enabled;
 }

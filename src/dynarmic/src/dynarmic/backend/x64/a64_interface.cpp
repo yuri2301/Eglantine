@@ -278,6 +278,10 @@ public:
         return is_executing;
     }
 
+    bool HasBlock(IR::LocationDescriptor descriptor) const {
+        return emitter.GetBasicBlock(descriptor).has_value();
+    }
+
     bool CompileAhead(IR::LocationDescriptor descriptor) {
         if (is_executing || code_generation_failed ||
             !PerformRequestedCacheInvalidation(
@@ -577,6 +581,10 @@ bool Jit::DropPredictedReturn() {
 
 bool Jit::IsExecuting() const {
     return impl->IsExecuting();
+}
+
+bool Jit::HasBlock(u64 descriptor) const {
+    return impl->HasBlock(IR::LocationDescriptor{descriptor});
 }
 
 bool Jit::CompileAhead(u64 descriptor) {

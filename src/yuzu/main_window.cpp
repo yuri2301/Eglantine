@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <future>
 
 #include <boost/algorithm/string/split.hpp>
 #include "common/crash_record.h"
@@ -24,6 +25,7 @@
 #include "common/game_presets.h"
 #include "common/settings.h"
 #include "common/settings_enums.h"
+#include "common/thread.h"
 #include "frontend_common/settings_generator.h"
 #include "render/performance_overlay.h"
 #include "render/shader_status_overlay.h"
@@ -3207,6 +3209,32 @@ void MainWindow::AllowOSSleep() {
 #endif
 }
 
+Core::SystemResultStatus MainWindow::LoadSystem(const std::string& path,
+                                                Service::AM::FrontendAppletParameters& params) {
+    const auto load = [this, &path, &params] {
+        return QtCommon::system->Load(*render_window, path, params);
+    };
+    const bool may_leave_gui_thread =
+        QtCommon::GetWindowSystemType() == Core::Frontend::WindowSystemType::Windows &&
+        Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Vulkan;
+    if (!may_leave_gui_thread) {
+        return load();
+    }
+
+    std::packaged_task<Core::SystemResultStatus()> task{load};
+    auto result = task.get_future();
+    const std::unique_ptr<QThread> thread{QThread::create([&task] {
+        Common::SetCurrentThreadName("GameLoad");
+        task();
+    })};
+    QEventLoop loop;
+    connect(thread.get(), &QThread::finished, &loop, &QEventLoop::quit, Qt::QueuedConnection);
+    thread->start();
+    loop.exec(QEventLoop::ExcludeUserInputEvents);
+    thread->wait();
+    return result.get();
+}
+
 bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletParameters params,
                          const std::optional<std::filesystem::path>& pending_savestate,
                          bool strict_savestate) {
@@ -3281,7 +3309,7 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
                 QtCommon::system->SetFreshBootCodeAslrOffset(std::nullopt);
             }
         };
-        return QtCommon::system->Load(*render_window, filename.toStdString(), params);
+        return LoadSystem(filename.toStdString(), params);
     }();
 
     if (result != Core::SystemResultStatus::Success) {
@@ -3571,6 +3599,16 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     }
     StartFreezeSession();
 
+    const bool single_window = ui->action_Single_Window_Mode->isChecked();
+    if (loader != nullptr) {
+        if (single_window) {
+            game_list->hide();
+            game_list_placeholder->hide();
+        }
+        loading_screen->Prepare(*loader);
+        loading_screen->show();
+    }
+
     QElapsedTimer load_timer;
     load_timer.start();
     if (!LoadROM(filename, params, pending_savestate, strict_savestate)) {
@@ -3580,6 +3618,12 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
             CrashReports::RecordLaunchFailure(crash_facts, last_load_failure_reason);
             Common::CrashRecord::Disable();
             QTimer::singleShot(200, this, &MainWindow::ProcessPendingCrashReports);
+        }
+        loading_screen->hide();
+        loading_screen->Clear();
+        if (single_window) {
+            game_list_placeholder->setVisible(game_list->IsEmpty());
+            game_list->setVisible(!game_list->IsEmpty());
         }
         return;
     }

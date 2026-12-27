@@ -196,6 +196,7 @@ void PipelineCache::Impl::QueueSavedRecipe(Map& pending, const Key& key,
     }
     const auto group = it == pending.end() ? std::make_shared<PendingKey>() : it->second;
     group->saved_recipes.push_back(saved);
+    group->published = false;
     if (it == pending.end()) {
         pending.emplace(key, group);
     }

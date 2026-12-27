@@ -639,6 +639,14 @@ bool ShadesEarlierDepth(const GraphicsFixedState& state) noexcept {
             fixed.depth_compare_op == VK_COMPARE_OP_GREATER_OR_EQUAL);
 }
 
+bool LaysDownDepth(const GraphicsFixedState& state, bool has_color_target) noexcept {
+    if (has_color_target && state.channel_mask != 0) {
+        return false;
+    }
+    const DynamicFixedState fixed = MakeDynamicFixedState(state);
+    return fixed.depth_test_enable && fixed.depth_write_enable;
+}
+
 DynamicFixedState MakeDynamicFixedState(const GraphicsFixedState& state) {
     DynamicFixedState out;
     u32 offset_bit = 4;

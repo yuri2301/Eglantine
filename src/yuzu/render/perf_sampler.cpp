@@ -307,7 +307,41 @@ private:
         return name.empty() ? "tid " + std::to_string(tid) : name;
     }
 
+    using GetNextThreadFn = LONG(NTAPI*)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, PHANDLE);
+
+    void RecordThread(HANDLE handle, DWORD tid, bool refresh_names, double wall_s) {
+        FILETIME created, exited, kernel, user;
+        if (!GetThreadTimes(handle, &created, &exited, &kernel, &user)) {
+            return;
+        }
+        const u64 ticks = (u64{kernel.dwHighDateTime} << 32 | kernel.dwLowDateTime) +
+                          (u64{user.dwHighDateTime} << 32 | user.dwLowDateTime);
+        const bool describe = refresh_names || !threads.contains(tid);
+        const std::string name = describe ? Describe(handle, tid) : std::string{};
+        Record(tid, static_cast<double>(ticks) * 1e-7, wall_s, describe ? &name : nullptr);
+    }
+
     void Collect(bool refresh_names, double wall_s) {
+        if (get_next_thread == nullptr) {
+            CollectFromSystemList(refresh_names, wall_s);
+            return;
+        }
+        HANDLE previous = nullptr;
+        HANDLE handle = nullptr;
+        while (get_next_thread(GetCurrentProcess(), previous, THREAD_QUERY_LIMITED_INFORMATION, 0,
+                               0, &handle) >= 0) {
+            if (previous != nullptr) {
+                CloseHandle(previous);
+            }
+            previous = handle;
+            RecordThread(handle, GetThreadId(handle), refresh_names, wall_s);
+        }
+        if (previous != nullptr) {
+            CloseHandle(previous);
+        }
+    }
+
+    void CollectFromSystemList(bool refresh_names, double wall_s) {
         const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
         if (snapshot == INVALID_HANDLE_VALUE) {
             return;
@@ -324,23 +358,14 @@ private:
             if (handle == nullptr) {
                 continue;
             }
-            FILETIME created, exited, kernel, user;
-            if (GetThreadTimes(handle, &created, &exited, &kernel, &user)) {
-                const u64 ticks = (u64{kernel.dwHighDateTime} << 32 | kernel.dwLowDateTime) +
-                                  (u64{user.dwHighDateTime} << 32 | user.dwLowDateTime);
-                const bool known = threads.contains(entry.th32ThreadID);
-                std::string name;
-                if (!known || refresh_names) {
-                    name = Describe(handle, entry.th32ThreadID);
-                }
-                Record(entry.th32ThreadID, static_cast<double>(ticks) * 1e-7, wall_s,
-                       !known || refresh_names ? &name : nullptr);
-            }
+            RecordThread(handle, entry.th32ThreadID, refresh_names, wall_s);
             CloseHandle(handle);
         }
         CloseHandle(snapshot);
     }
 
+    GetNextThreadFn get_next_thread = reinterpret_cast<GetNextThreadFn>(reinterpret_cast<void*>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtGetNextThread")));
     GetThreadDescriptionFn get_description = nullptr;
 #else
     void Collect(bool refresh_names, double wall_s) {

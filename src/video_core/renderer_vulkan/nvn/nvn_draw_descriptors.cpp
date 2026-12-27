@@ -2581,6 +2581,17 @@ void DrawContext::NotePassReads(const DrawPlan& plan) {
 
 bool DrawContext::PrepareOutsidePass(DrawPlan& plan) {
     const Common::FrameStats::Scope timing{Common::FrameStats::Cause::PreparePass};
+    Common::FrameStats::Count(Common::FrameStats::Counter::DrawImages, plan.images.size());
+    Common::FrameStats::Count(Common::FrameStats::Counter::DrawRanges, plan.ranges.size());
+    const bool count_repeats = plan.graphics && Common::FrameStats::Enabled();
+    if (count_repeats) {
+        binding_repeats.NextDraw();
+        const BindingRepeats::Result repeats = binding_repeats.Compare(plan);
+        if (repeats.checked != 0) {
+            Common::FrameStats::Count(Common::FrameStats::Counter::RepeatChecked, repeats.checked);
+            Common::FrameStats::Count(Common::FrameStats::Counter::RepeatSame, repeats.repeated);
+        }
+    }
     bool need = false;
     BreakCause cause = BreakCause::FeedbackCopy;
     if (!pass_open && pending_clears.Any()) {
@@ -2901,6 +2912,9 @@ bool DrawContext::PrepareOutsidePass(DrawPlan& plan) {
     }
     if (plan.graphics) {
         NotePassReads(plan);
+    }
+    if (count_repeats) {
+        binding_repeats.Keep(plan);
     }
     return true;
 }

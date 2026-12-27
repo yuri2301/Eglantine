@@ -247,10 +247,11 @@ These have no other page. Names, accepted values and defaults come from the sour
 | `EDEN_NX2_PERF_SAFE` | Presence | Uses only the safe set of GPU performance options. |
 | `EDEN_NX2_PERF_VERIFY` | Off; `1` enables | Checks optimized paths against the plain ones. |
 | `EDEN_NX2_TRANSCODE_THREADS` | Number | Texture transcoding threads; defaults to a quarter of the cores, at least 2. |
-| `EDEN_SCARLETNX_DISPATCH_CACHE` | `1` on, `0` off | ScarletNX dispatch cache. On by default on Windows only. |
-| `EDEN_SCARLETNX_INPROCESS_LOADER` | Off; `1` enables | Loads ScarletNX code in the emulator process (Linux x86-64). |
+| `EDEN_SCARLETNX_PROFILE_BATCH` | On; `0` disables | Batches previously observed entries on matching code pages during ScarletNX JIT compilation. |
+| `EDEN_SCARLETNX_DISPATCH_CACHE` | `1` on, `0` off | ScarletNX dispatch cache. On by default on Linux and Windows. |
+| `EDEN_SCARLETNX_INPROCESS_LOADER` | On when the host allows; `0` disables, `1` forces | Loads ScarletNX code in the emulator process (Linux x86-64). Forcing it on a host without a safe W^X personality rejects compilation. |
 | `EDEN_SCARLETNX_FILE_RX` | Off; `1` enables | Maps ScarletNX code from its file; needs the in-process loader. |
-| `EDEN_SCARLETNX_PRUNE_HELPERS` | On; `0` disables | Drops unused helpers with the in-process loader. |
+| `EDEN_SCARLETNX_PRUNE_HELPERS` | On; `0` disables | Drops unused helpers from incremental modules on Linux x86-64. |
 | `EDEN_SCARLETNX_JIT_BUDGET` | Number | ScarletNX instruction budget. |
 | `EDEN_SCARLETNX_PROFILE` | Off; `1` enables | ScarletNX profiling. |
 | `EDEN_SCARLETNX_UNIT_CACHE` | Off; `1` enables | ScarletNX translation unit cache. |
@@ -387,7 +388,7 @@ These have no other page. Names, accepted values and defaults come from the sour
 | `EDEN_NX2_DIAG`, `EDEN_NX2_DIAG_SAMPLES` | Presence | Diagnostic counters and samples. |
 | `EDEN_NX2_ABLATE_FILE` | Path, default `ablate.txt` in `EDEN_NX2_DIAG_DIR` | List of draws to leave out. |
 | `EDEN_NX2_LAB`, `EDEN_NX2_LAB_PYTHON`, `EDEN_NX2_LAB_SCRIPT` | Switch; default `python3`; default `tools/nx2/shader_lab.py` | Shader lab. Needs `EDEN_NX2_DIAG_DIR`; not on Windows. |
-| `EDEN_NX2_TIMELINE` | Off; `1` enables | Records a timeline. |
+| `EDEN_NX2_TIMELINE` | On; `0` disables | Logs, every 300 frames on the emulated GPU, the CPU time of both GPU threads and how long after them the frame's fence completed. |
 | `EDEN_NX2_HAZARD` | `1`, or `2` for more detail | Reports missing synchronization. |
 | `EDEN_NX2_PATHDIFF` | `<hash>[,<hash>...]:<present>[:<count>]` | Records the state of those programs for comparing two runs. |
 | `EDEN_NX2_PATHDIFF_CHASE`, `EDEN_NX2_PATHDIFF_DIR` | Bytes; directory | Pointer data to include and the output directory. |

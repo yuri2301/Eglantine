@@ -25,6 +25,7 @@
 #include "common/diag_request.h"
 #include "common/frame_capture_list.h"
 #include "common/frame_stats.h"
+#include "common/loading_signal.h"
 #include "common/logging.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
@@ -4508,8 +4509,12 @@ bool Recorder::UploadUntileOnGpu(Storage& s, const UploadPlan& plan, Pool& pool,
         !pool.pending.load(std::memory_order_acquire) &&
         (pool.backing == Pool::Backing::Imported || pool.backing == Pool::Backing::DeviceLocal);
     if (direct && pool.backing == Pool::Backing::DeviceLocal && pool.upload_pending) {
-        impl.EnsureBacking(pool);
-        direct = pool.backing == Pool::Backing::DeviceLocal && !pool.upload_pending;
+        if (size <= UntileFlightBudget::Chunk) {
+            direct = false;
+        } else {
+            impl.EnsureBacking(pool);
+            direct = pool.backing == Pool::Backing::DeviceLocal && !pool.upload_pending;
+        }
     }
     VkBuffer direct_buffer = direct ? pool.Handle() : VK_NULL_HANDLE;
     u64 direct_offset = s.pool_offset;
@@ -7852,6 +7857,7 @@ bool Recorder::RecordList(std::span<const u64> list, size_t start, size_t& stop,
             draw.Handle(header)) {
             if (ReplayCauseOf(op) == Common::FrameStats::Cause::ReplayDraw) {
                 impl.stats.draw_records.fetch_add(1, std::memory_order_relaxed);
+                Common::FrameStats::Count(Common::FrameStats::Counter::Draws, 1);
             }
             index += words;
             continue;
@@ -9982,6 +9988,9 @@ void Context::Impl::ExecutePresent(const VC::PresentRequest& request, InFlight& 
             draw_resources->NoteAsyncSkips(presents_recorded);
             draw_resources->CheckSink(presents_recorded);
             draw_resources->MaybeRefreshShaders();
+            const DrawCounters& work = draw_resources->counters;
+            Common::Loading::NoteFrame(work.draws.load(std::memory_order_relaxed),
+                                       work.dispatches.load(std::memory_order_relaxed));
             draw_resources->OnPresent();
             if (VideoCommon::Nvn::TimestampTraceEnabled()) {
                 draw_resources->TracePresent(presents_recorded);

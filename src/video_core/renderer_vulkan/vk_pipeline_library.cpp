@@ -480,7 +480,8 @@ void CompileLibraryParts(Common::ThreadWorker& workers, std::span<const size_t> 
 bool GraphicsPipelineLibraryCache::PrepareParts(
     std::array<VkPipeline, 4>& handles, const VkGraphicsPipelineCreateInfo& ci,
     VkPipelineCache pipeline_cache, const std::shared_ptr<const void>& shaders,
-    bool cached_parts_only, Common::ThreadWorker* part_workers, bool* all_cached, bool warming) {
+    bool cached_parts_only, Common::ThreadWorker* part_workers, bool* all_cached, bool warming,
+    u32* missing_parts) {
     if (all_cached) {
         *all_cached = false;
     }
@@ -543,6 +544,10 @@ bool GraphicsPipelineLibraryCache::PrepareParts(
                 }
                 continue;
             }
+            if (missing_parts) {
+                *missing_parts |= 1U << index;
+                continue;
+            }
             if (cached_parts_only) {
                 return false;
             }
@@ -551,6 +556,9 @@ bool GraphicsPipelineLibraryCache::PrepareParts(
             parts_compiled[index].fetch_add(1, std::memory_order_relaxed);
         }
         missing.push_back(index);
+    }
+    if (missing_parts) {
+        return *missing_parts == 0;
     }
     if (all_cached) {
         *all_cached = missing.empty();
@@ -606,6 +614,16 @@ bool GraphicsPipelineLibraryCache::WarmParts(const VkGraphicsPipelineCreateInfo&
                                              const std::shared_ptr<const void>& shaders) {
     std::array<VkPipeline, 4> handles{};
     return PrepareParts(handles, ci, pipeline_cache, shaders, false, nullptr, nullptr, true);
+}
+
+u32 GraphicsPipelineLibraryCache::MissingParts(const VkGraphicsPipelineCreateInfo& ci,
+                                               const std::shared_ptr<const void>& shaders) {
+    constexpr u32 ALL_PARTS = 0b1111;
+    std::array<VkPipeline, 4> handles{};
+    u32 missing = 0;
+    const bool complete = PrepareParts(handles, ci, VK_NULL_HANDLE, shaders, true, nullptr,
+                                       nullptr, false, &missing);
+    return complete || missing != 0 ? missing : ALL_PARTS;
 }
 
 vk::Pipeline GraphicsPipelineLibraryCache::Link(const VkGraphicsPipelineCreateInfo& ci,

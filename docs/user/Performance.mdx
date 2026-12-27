@@ -22,7 +22,7 @@ During window or sidebar resizing, photo and carousel banner backgrounds reuse t
 
 In builds with ScarletNX enabled, select **ScarletNX (Experimental)** under **CPU > Backend** and turn off **Enable Reactive Flushing** in the graphics settings for that game. Restart the game. Look for `Using ScarletNX for process` in the log to confirm the selection.
 
-Enabling ScarletNX at build time preserves the platform?s default CPU backend. ScarletNX requires a 64-bit game, multicore emulation and fastmem. Debugging, reactive flushing or an unsupported memory configuration will cause a fallback to Dynarmic. The emulator compiles native code as it encounters new entry points and caches it under `scarletnx-sail` in the cache directory. A first boot may take longer.
+Enabling ScarletNX at build time preserves the platform?s default CPU backend. ScarletNX requires a 64-bit game, multicore emulation and fastmem. Debugging, reactive flushing or an unsupported memory configuration will cause a fallback to Dynarmic. The emulator compiles native code as it encounters new entry points. On Linux x86-64 it loads new modules in process by default when the host policy allows, and otherwise caches linked modules under `scarletnx-sail` in the cache directory. It records observed entry points in that cache and later uses matching code pages to batch JIT compilation; `EDEN_SCARLETNX_PROFILE_BATCH=0` disables batching. A first boot may take longer.
 
 When a game starts using NVN HLE, ScarletNX shares compiled entry points across emulated CPU cores.
 The lookup table covers up to 128 MiB of guest code and uses up to 256 MiB of host memory.
@@ -167,6 +167,16 @@ the time the other cores stood still for it, added up over the cores. `file_read
 file reads took. `vram_alloc` and `vram_free` are the driver calls that allocate and free video
 memory; a call of 4 ms or more also gets a `slow memory call` line.
 
+The last columns of the CSV are totals for the frame. `draws` counts the draws that the replay
+thread handled, and `draw_images` and `draw_ranges` count the images and buffer ranges it checked
+for them and for dispatches. `gpu_busy_us` is the time the GPU worked on NVN command buffers, with
+overlaps counted once, and `gpu_span_us` is the time from the first to the last GPU time report of a
+game frame. Both are added when the GPU has finished, so they appear a frame or more after the draws
+that caused them, and `gpu_busy_us` stays 0 until the game asks for GPU times. `page_arm_us` is the
+time the replay thread took to watch game memory pages for writes. `repeat_checked` counts the images
+and buffer ranges of one draw in 64 when the draw before it was in the same render pass, and
+`repeat_same` how many of those the draw before it also used.
+
 When you enable `EDEN_NX2_FRAME_STATS`, the CSV includes CPU timings in microseconds
 for graphics pipeline selection (`draw_pipeline`), descriptor building (`descriptors`),
 pass preparation (`prepare_pass`) and recording mirror write-back (`mirror_writeback`).
@@ -205,9 +215,43 @@ recipe. Observations sharing a key wait for pending variants before checking tex
 
 With graphics pipeline libraries enabled, background workers can also warm reusable pipeline
 parts from the vertex and fragment interfaces the game has used. For programs with an interface
-that was not drawn yet, they use the most common render pass. These hints only prepare
-translation and library parts; a real draw still validates the current state and texture queries.
+that was not drawn yet, they use the most common render pass. The workers first take the programs
+whose shader inputs and outputs are most like those of the programs the game has drawn so far, and
+those created just before or after a drawn one. They start nothing new while a draw waits for its
+pipeline.
+More workers run during loading screens and while the game shows light frames, such as a title
+screen or a menu. These hints only prepare translation and library parts; a real draw still
+validates the current state and texture queries.
 When a draw reaches work already queued by lookahead, it can take over the compile immediately.
+The first draw in a submission whose pipeline is missing makes the lookahead read further into that
+submission, for about 1 ms at most, and queue the missing pipelines it finds at once, so the compile
+workers run in parallel while the draw waits.
+
+Some games draw a shape into the depth buffer first and colour it afterwards. While the colour
+pipeline of such a shape is being built, both draws are left out, so the object appears a few frames
+late instead of stopping the game. When the depth part was already drawn, the object can show as an
+uncoloured shape for up to three frames; after that, the depth draws with the same program are left
+out until its pipeline is ready, except those whose colour pipeline is known to be ready. If the
+emulator finds no separate depth draw for the shape, it can stay uncoloured until its pipeline is
+ready.
+
+At the start of a scene, after a loading screen, the emulator builds all missing pipelines together
+before it draws, for at most 8 seconds in total. At a cut without a loading screen the limit is
+0.1 seconds.
+
+A draw into a target that is cleared in the same frame may be left out once the target was drawn in
+two frames in a row (four if it is not wider than tall). It may be left out at once when the game has
+already redrawn the same images as a view for eight frames: wider than tall, with colour and a
+cleared depth buffer. Draws into images that are new to the game wait.
+
+Mario Kart World waits for every pipeline a draw needs.
+
+When all parts of a pipeline are ready, the draw links it at once instead of handing it to a worker.
+
+Fast-linked pipelines are compiled whole in the background: on up to four threads during loading
+screens, otherwise one at a time with a pause of at most 100 ms after each. A pipeline waits up to a
+minute for this while programs that the game created are still to be prepared, unless the GPU is busy
+for more than 60% of the time.
 
 On NVIDIA and AMD's proprietary Vulkan driver, Mario Kart World keeps fast-linked graphics
 pipelines during play to leave driver time for required builds. Set

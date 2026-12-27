@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/frame_stats.h"
+#include "common/thread_cpu_clock.h"
 
 using Common::FrameStats::Cause;
 using Common::FrameStats::SlowFrameTracker;
@@ -113,6 +114,22 @@ TEST_CASE("Frame stats: CPU time is the running share of the elapsed time",
     CHECK(CpuNanoseconds(begin, {.cpu = 1'500, .reference = 12'000}, 8'000) == 2'000);
     CHECK(CpuNanoseconds(begin, {.cpu = 4'000, .reference = 12'000}, 8'000) == 8'000);
     CHECK(CpuNanoseconds(begin, begin, 8'000) == 0);
+}
+
+TEST_CASE("Frame stats: overlapping GPU work counts once", "[common][frame-stats]") {
+    Common::FrameStats::BusyClock clock;
+    CHECK(clock.Add(100, 200) == 100);
+    CHECK(clock.Add(150, 250) == 50);
+    CHECK(clock.Add(160, 240) == 0);
+    CHECK(clock.Add(300, 310) == 10);
+    CHECK(clock.Add(400, 390) == 0);
+}
+
+TEST_CASE("Frame stats: times go to the CSV in microseconds and counts unchanged",
+          "[common][frame-stats]") {
+    using Common::FrameStats::Counter;
+    CHECK(Common::FrameStats::CounterForCsv(Counter::Draws, 3'000) == 3'000);
+    CHECK(Common::FrameStats::CounterForCsv(Counter::GpuBusy, 15'500'000) == 15'500);
 }
 
 TEST_CASE("Frame stats: coarse causes are counted without the environment variable",

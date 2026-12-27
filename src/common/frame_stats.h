@@ -97,7 +97,25 @@ constexpr std::array<const char*, static_cast<size_t>(Cause::Count)> CauseNames{
     "guest_idle3", "guest_idle4", "guest_idle5",
 };
 
+enum class Counter : u32 {
+    Draws,
+    DrawImages,
+    DrawRanges,
+    GpuBusy,
+    GpuSpan,
+    PageArm,
+    RepeatChecked,
+    RepeatSame,
+    Count,
+};
+
+constexpr std::array<const char*, static_cast<size_t>(Counter::Count)> CounterNames{
+    "draws", "draw_images", "draw_ranges", "gpu_busy_us", "gpu_span_us", "page_arm_us",
+    "repeat_checked", "repeat_same",
+};
+
 namespace Detail {
+extern std::array<std::atomic<u64>, static_cast<size_t>(Counter::Count)> g_counters;
 extern const bool g_enabled;
 extern std::array<std::atomic<u64>, static_cast<size_t>(Cause::Count)> g_stall_ns;
 extern const double g_ns_per_tick;
@@ -169,6 +187,61 @@ inline void AddStall(Cause cause, u64 ns) {
         Detail::g_stall_ns[static_cast<size_t>(cause)].fetch_add(ns, std::memory_order_relaxed);
     }
 }
+
+inline void Count(Counter counter, u64 amount) {
+    if (Detail::g_enabled) {
+        Detail::g_counters[static_cast<size_t>(counter)].fetch_add(amount,
+                                                                   std::memory_order_relaxed);
+    }
+}
+
+[[nodiscard]] constexpr u64 CounterForCsv(Counter counter, u64 amount) {
+    switch (counter) {
+    case Counter::GpuBusy:
+    case Counter::GpuSpan:
+    case Counter::PageArm:
+        return amount / 1000;
+    default:
+        return amount;
+    }
+}
+
+class CountedTime {
+public:
+    explicit CountedTime(Counter counter_) : counter{counter_} {
+        if (Detail::g_enabled) {
+            start = std::chrono::steady_clock::now();
+        }
+    }
+    ~CountedTime() {
+        if (Detail::g_enabled) {
+            Count(counter, static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                std::chrono::steady_clock::now() - start)
+                                                .count()));
+        }
+    }
+    CountedTime(const CountedTime&) = delete;
+    CountedTime& operator=(const CountedTime&) = delete;
+
+private:
+    Counter counter;
+    std::chrono::steady_clock::time_point start{};
+};
+
+class BusyClock {
+public:
+    [[nodiscard]] u64 Add(u64 begin_ns, u64 end_ns) {
+        const u64 from = begin_ns > covered_to ? begin_ns : covered_to;
+        if (end_ns <= from) {
+            return 0;
+        }
+        covered_to = end_ns;
+        return end_ns - from;
+    }
+
+private:
+    u64 covered_to{};
+};
 
 class Scope {
 public:

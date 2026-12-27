@@ -14,6 +14,7 @@
 #include <optional>
 #include <memory>
 #include <set>
+#include <unordered_set>
 #include <span>
 #include <string_view>
 #include <string>
@@ -23,8 +24,11 @@
 
 #include "common/container/unordered_map.h"
 #include "shader_recompiler/bindless_table.h"
+#include "video_core/renderer_vulkan/nvn/nvn_absent_shapes.h"
+#include "video_core/renderer_vulkan/nvn/nvn_pipeline_backlog.h"
 #include "video_core/renderer_vulkan/nvn/nvn_camera_motion.h"
 #include "video_core/renderer_vulkan/nvn/nvn_barrier_track.h"
+#include "video_core/renderer_vulkan/nvn/nvn_binding_repeats.h"
 #include "video_core/renderer_vulkan/nvn/nvn_debug.h"
 #include "video_core/nvn/record.h"
 #include "video_core/nvn/shader/nvn_driver_layout.h"
@@ -530,6 +534,7 @@ private:
     void PrefetchBoundCompute(u64 skip_hash);
     [[nodiscard]] bool PrefetchMovieProgram(u64 hash, const VC::ProgramDesc& program,
                                             const VC::NvnControl& control);
+    void PrepareDeferredMemory();
     void TimeMovieNetwork(bool end);
 
     struct UpscaleImage {
@@ -625,6 +630,7 @@ private:
     [[nodiscard]] RenderPassKey MakePassKey() const;
     [[nodiscard]] std::optional<RenderPassKey> LookaheadPassKey(
         const VC::RecordHeader* header) const;
+    [[nodiscard]] std::pair<u32, u32> LookaheadDepthExtent(const VC::RecordHeader* header) const;
     [[nodiscard]] bool TargetsUsable() const;
     [[nodiscard]] bool NamesNoTarget() const;
     [[nodiscard]] std::string DescribeUnusableTargets() const;
@@ -632,10 +638,27 @@ private:
     struct PipelineLookahead {
         u64 skip_key;
         RenderPassKey targets;
+        bool finds_shapes{};
+        bool draw_waits{};
+        PipelineBatch* batch{};
+        u64 urgency{1};
     };
     std::shared_ptr<GraphicsPipeline> ResolvePipeline(u32 mode, u32 element_count,
                                                       bool& awaiting_async,
-                                                      const PipelineLookahead* lookahead = nullptr);
+                                                      PipelineLookahead* lookahead = nullptr);
+    [[nodiscard]] TargetUse CurrentTargetUse() const;
+    [[nodiscard]] bool DrawsKnownView() const;
+    [[nodiscard]] u64 CurrentShapeKey() const;
+    [[nodiscard]] bool BoundProgramsStoreGlobalMemory() const;
+    [[nodiscard]] bool LeavesOutDepthPass();
+    [[nodiscard]] u64 ShadedDrawId(const RenderPassKey& targets, u32 mode) const;
+    void FindAbsentShapes();
+    [[nodiscard]] u32 CountDraws() const;
+    void HoldSceneStart(u64 frame);
+    void ReportBacklog(u64 frame);
+    void NoteShapeScan(std::chrono::nanoseconds elapsed);
+    void NoteSkippedTarget(u64 frame);
+    void CheckSkippedTargets(u64 frame);
     void PrefetchUpcomingGraphics(u32 current_mode, u64 current_key, u64 skip_compute_hash = 0,
                                   size_t new_programs = 0);
     [[nodiscard]] VkViewport HostViewport(u32 index) const;
@@ -861,6 +884,7 @@ private:
     std::array<u32, 3> compute_thread_group{};
     std::shared_ptr<Texture> movie_network_input;
     u32 movie_network_skip{};
+    u64 memory_prepared_frame{};
 
     struct {
         VkRenderPass pass{};
@@ -924,9 +948,36 @@ private:
     PassReadTracker pass_reads;
     [[nodiscard]] bool WritesOrderedPassReads(const DrawPlan& plan) const;
     void NotePassReads(const DrawPlan& plan);
+    BindingRepeats binding_repeats;
     void NoteIndirectReads(const BufferRef* args, u64 args_size, const BufferRef* count);
     bool targets_dirty{true};
     bool pipeline_dirty{true};
+    bool submission_scanned{false};
+    DrawShape draw_shape;
+    AbsentShapes absent_shapes;
+    std::unordered_set<u64> shaded_ready;
+    bool finding_shapes{false};
+    PipelineBatch* gathered{};
+    u32 gathered_unknown{};
+    SceneStart scene_start;
+    PipelineBacklog backlog;
+    bool hold_scene_start{false};
+    std::optional<std::chrono::steady_clock::time_point> last_loading;
+    std::chrono::nanoseconds scan_limit{};
+    std::chrono::nanoseconds shape_time{};
+    u64 shape_time_frame{};
+    bool absent_shapes_enabled{false};
+    KeptPictures kept_pictures;
+    struct SkippedTarget {
+        std::weak_ptr<Texture> texture;
+        u64 frame{};
+        u32 draws{};
+    };
+    std::vector<SkippedTarget> skipped_targets;
+    u64 skipped_targets_checked{};
+    std::vector<u32> shape_scan_times;
+    u64 shape_scans_capped{};
+    u64 shape_scans_logged{};
     bool vertex_dirty{true};
     VertexInput vertex_input;
     u32 vertex_input_read{};

@@ -2,12 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
-#include <cstdlib>
 #include <cstring>
 #include <utility>
 
 #include "common/cityhash.h"
-#include "common/logging.h"
 #include "shader_recompiler/program_header.h"
 #include "video_core/nvn/state_layouts.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_state.h"
@@ -58,6 +56,60 @@ ProgramWarmup::Signature ProgramWarmup::Describe(const Stages& stages) {
         signature.fragment.inputs[i] = fs.ps.imap_generic_vector[i].raw;
     }
     return signature;
+}
+
+ProgramWarmup::Shape ProgramWarmup::ShapeOf(const Stages& stages) {
+    constexpr size_t COMMON_WORDS = 5 * sizeof(u32);
+    constexpr size_t SMALL_GEOMETRY_CODE = 1500;
+    constexpr size_t FRAGMENT_OUTPUTS = 18 * sizeof(u32);
+    const auto& geometry = stages[stages[STAGE_MESH].hash ? STAGE_MESH : STAGE_VERTEX];
+    const auto* const inputs = reinterpret_cast<const char*>(geometry.code->data());
+    const auto* const fragment =
+        reinterpret_cast<const char*>(stages[STAGE_FRAGMENT].code->data());
+    Shader::ProgramHeader header;
+    std::memcpy(&header, inputs, sizeof(header));
+    std::array<u32, 3> pass{};
+    std::memcpy(pass.data(), fragment + FRAGMENT_OUTPUTS, 2 * sizeof(u32));
+    const bool small = geometry.code->size() < SMALL_GEOMETRY_CODE;
+    pass[2] = u32{header.vtg.instance_id} | u32{header.vtg.vertex_id} << 1 |
+              (stages[STAGE_MESH].hash != 0 ? 4U : 0U) | (small ? 8U : 0U);
+    return {
+        Common::CityHash64(inputs + COMMON_WORDS, sizeof(header) - COMMON_WORDS),
+        Common::CityHash64(fragment + COMMON_WORDS, FRAGMENT_OUTPUTS - COMMON_WORDS),
+        Common::CityHash64(reinterpret_cast<const char*>(pass.data()), sizeof(pass)),
+        small,
+    };
+}
+
+ProgramWarmup::ShapeUses ProgramWarmup::UsesOf(const Shape& shape) {
+    return {&geometry_shapes[shape.geometry], &fragment_shapes[shape.fragment],
+            &passes[shape.pass], shape.small};
+}
+
+float ProgramWarmup::ShapeUses::Likelihood() const {
+    constexpr float USUAL_SHARE = 0.1f;
+    constexpr float USUAL_SMALL_SHARE = 0.5f;
+    constexpr float PASS_WEIGHT = 20.0f;
+    constexpr float SHAPE_WEIGHT = 4.0f;
+    const float expected =
+        pass->DrawnShare(small ? USUAL_SMALL_SHARE : USUAL_SHARE, PASS_WEIGHT);
+    return geometry->DrawnShare(expected, SHAPE_WEIGHT) +
+           fragment->DrawnShare(expected, SHAPE_WEIGHT) + (nearness ? *nearness : 0.0f);
+}
+
+void ProgramWarmup::NoteDrawnPosition(u64 position) {
+    constexpr float NEXT_PROGRAM_BONUS = 0.15f;
+    constexpr u64 REACH = 8;
+    if (position == 0) {
+        return;
+    }
+    for (u64 distance = 1; distance <= REACH; ++distance) {
+        const float bonus = NEXT_PROGRAM_BONUS / static_cast<float>(distance);
+        nearness[position + distance] += bonus;
+        if (position > distance) {
+            nearness[position - distance] += bonus;
+        }
+    }
 }
 
 ProgramWarmup::Interface<16> ProgramWarmup::Locations(Interface<16> key) {
@@ -127,32 +179,50 @@ void ProgramWarmup::Record(Choices& choices, const Recipe& recipe, bool same_tar
 }
 
 void ProgramWarmup::NoteFirstUse(const Observation& note) {
-    const auto& [program, signature, drawn, time] = note;
+    const auto& [program, signature, shape, drawn, time] = note;
     uses_changed = true;
     const auto it = programs.find(program);
-    if (it == programs.end() || !it->second.created) {
+    if (it == programs.end()) {
         ++first_uses.unannounced;
         return;
     }
-    const auto age = time - *it->second.created;
+    it->second.first_used = time;
+    const History& history = it->second;
+    if (history.slow_finished && slow_uses.size() < MAX_LATE_USES) {
+        slow_uses.push_back({program[program[STAGE_MESH] ? STAGE_MESH : STAGE_VERTEX],
+                             program[STAGE_FRAGMENT], time - *history.slow_finished});
+    }
+    const auto& recipes = history.recipes;
+    Recipe recipe = drawn;
+    if (feeds_missing_inputs) {
+        history.input_use.FillMissing(recipe.state.vertex_types);
+    }
+    const auto used = std::ranges::find(recipes, Fingerprint(signature, recipe));
+    const bool same = used == recipes.begin() && !recipes.empty();
+    if (!history.created) {
+        ++first_uses.unannounced;
+        return;
+    }
+    const auto age = time - *history.created;
     size_t bucket = 0;
     while (bucket < FirstUses::AGE_LIMITS_MS.size() &&
            age >= std::chrono::milliseconds(FirstUses::AGE_LIMITS_MS[bucket])) {
         ++bucket;
     }
     ++first_uses.ages[bucket];
-    const auto& recipes = it->second.recipes;
-    Recipe recipe = drawn;
-    if (feeds_missing_inputs) {
-        it->second.input_use.FillMissing(recipe.state.vertex_types);
-    }
     if (recipes.empty()) {
         ++first_uses.unprepared;
         ++first_uses.unprepared_ages[bucket];
+        if (age >= std::chrono::seconds{1} && late_uses.size() < MAX_LATE_USES) {
+            late_uses.push_back(
+                {program[program[STAGE_MESH] ? STAGE_MESH : STAGE_VERTEX], program[STAGE_FRAGMENT],
+                 static_cast<u64>(
+                     std::chrono::duration_cast<std::chrono::milliseconds>(age).count()),
+                 library_started - history.library_before});
+        }
         return;
     }
-    const auto used = std::ranges::find(recipes, Fingerprint(signature, recipe));
-    if (used == recipes.begin()) {
+    if (same) {
         ++first_uses.same_recipe;
     } else if (used != recipes.end()) {
         ++first_uses.alternate_recipe;
@@ -161,12 +231,24 @@ void ProgramWarmup::NoteFirstUse(const Observation& note) {
     }
 }
 
+std::optional<ProgramWarmup::Clock::time_point> ProgramWarmup::FinishSlow(
+    const Stages& stages, Clock::time_point finished) {
+    const auto it = programs.find(Identify(stages));
+    if (it == programs.end()) {
+        return std::nullopt;
+    }
+    auto& history = it->second;
+    history.slow_finished = finished;
+    return history.first_used;
+}
+
 std::optional<ProgramWarmup::Observation> ProgramWarmup::NoteOf(const GraphicsRequest& request) {
     if (!IsGraphicsProgram(request.stages)) {
         return {};
     }
     return Observation{Identify(request.stages),
                        Describe(request.stages),
+                       ShapeOf(request.stages),
                        {request.state, request.targets},
                        Clock::now()};
 }
@@ -176,7 +258,7 @@ std::optional<ProgramWarmup::Announcement> ProgramWarmup::NoteOf(
     if (!owner || !IsGraphicsProgram(stages)) {
         return {};
     }
-    return Announcement{stages, owner, Clock::now()};
+    return Announcement{stages, owner, Clock::now(), ShapeOf(stages)};
 }
 
 std::optional<ProgramWarmup::ComputeCandidate> ProgramWarmup::NoteOf(
@@ -184,7 +266,7 @@ std::optional<ProgramWarmup::ComputeCandidate> ProgramWarmup::NoteOf(
     if (!owner || !program.hash || !program.control || !program.code) {
         return {};
     }
-    return ComputeCandidate{program, owner, first};
+    return ComputeCandidate{program, owner, first, Clock::now()};
 }
 
 std::optional<ProgramWarmup::Correction> ProgramWarmup::NoteOf(const Work& work,
@@ -202,10 +284,21 @@ void ProgramWarmup::Observe(const GraphicsRequest& request) {
 }
 
 void ProgramWarmup::Apply(const Observation& note) {
-    const auto& [program, signature, recipe, time] = note;
+    const auto& [program, signature, shape, recipe, time] = note;
     if (observed.size() >= MAX_OBSERVATIONS || !observed.insert(program).second) {
         return;
     }
+    const ShapeUses uses = UsesOf(shape);
+    const auto announcement = programs.find(program);
+    const bool announced = announcement != programs.end();
+    if (announced) {
+        NoteDrawnPosition(announcement->second.position);
+    }
+    for (ShapeUse* const use : {uses.geometry, uses.fragment, uses.pass}) {
+        use->created += announced ? 0 : 1;
+        ++use->drawn;
+    }
+    shapes_drawn = true;
     NoteFirstUse(note);
     Record(by_vertex[signature.vertex], recipe, false);
     Record(by_location[Locations(signature.vertex)], recipe, false);
@@ -309,16 +402,40 @@ ProgramWarmup::Selection ProgramWarmup::Select(const Signature& signature) const
 }
 
 void ProgramWarmup::Queue::Push(Candidate candidate) {
-    auto& list = candidate.stages[STAGE_MESH].hash ? mesh : other;
-    const u64 order = candidate.order;
-    list.emplace(order, std::move(candidate));
+    List& list = candidate.stages[STAGE_MESH].hash ? mesh : other;
+    const u64 position = candidate.order;
+    candidate.rank = candidate.uses.Likelihood();
+    list.by_rank.emplace(candidate.rank, position);
+    list.by_order.emplace(position, std::move(candidate));
 }
 
 ProgramWarmup::Candidate ProgramWarmup::Queue::Pop() {
-    auto& list = mesh.empty() ? other : mesh;
-    const auto next =
-        std::exchange(oldest_next, !oldest_next) ? list.begin() : std::prev(list.end());
-    return std::move(list.extract(next).mapped());
+    List& list = mesh.by_order.empty() ? other : mesh;
+    const bool newest = !std::exchange(newest_taken, !newest_taken);
+    const auto last = std::prev(list.by_rank.end());
+    const u64 position =
+        newest ? last->second : list.by_rank.lower_bound({last->first, 0})->second;
+    Candidate candidate = std::move(list.by_order.extract(position).mapped());
+    list.by_rank.erase({candidate.rank, position});
+    return candidate;
+}
+
+void ProgramWarmup::Queue::RankAgain() {
+    for (List* const list : {&mesh, &other}) {
+        std::vector<std::pair<float, u64>> ranks;
+        ranks.reserve(list->by_order.size());
+        for (auto& [position, candidate] : list->by_order) {
+            candidate.rank = candidate.uses.Likelihood();
+            ranks.emplace_back(candidate.rank, position);
+        }
+        std::ranges::sort(ranks);
+        list->by_rank = {ranks.begin(), ranks.end()};
+    }
+}
+
+float ProgramWarmup::Queue::HighestRank() const {
+    const List& list = mesh.by_order.empty() ? other : mesh;
+    return list.by_rank.empty() ? 0.0f : std::prev(list.by_rank.end())->first;
 }
 
 void ProgramWarmup::Enqueue(const Stages& stages, const std::shared_ptr<const void>& owner) {
@@ -328,7 +445,7 @@ void ProgramWarmup::Enqueue(const Stages& stages, const std::shared_ptr<const vo
 }
 
 void ProgramWarmup::Apply(const Announcement& note) {
-    const auto& [stages, owner, time] = note;
+    const auto& [stages, owner, time, shape] = note;
     const Program program = Identify(stages);
     if (observed.contains(program)) {
         return;
@@ -341,15 +458,24 @@ void ProgramWarmup::Apply(const Announcement& note) {
         it = programs.emplace(program, History{}).first;
     }
     History& history = it->second;
+    ShapeUses uses = UsesOf(shape);
+    if (history.creations == 0) {
+        for (ShapeUse* const use : {uses.geometry, uses.fragment, uses.pass}) {
+            ++use->created;
+        }
+    }
     history.last_created = time;
     if (!history.created) {
         history.created = history.last_created;
+        history.library_before = library_started;
     }
     ++history.creations;
     history.latest_stages = stages;
     history.latest_owner = owner;
     if (history.recipes.empty() && !std::exchange(history.queued, true)) {
-        pending.Push({stages, owner, {}, ++last_order});
+        history.position = ++last_order;
+        uses.nearness = &nearness[history.position];
+        pending.Push({stages, owner, {}, history.position, uses});
     }
 }
 
@@ -396,7 +522,7 @@ std::optional<ProgramWarmup::ComputeWork> ProgramWarmup::NextCompute() {
         const auto candidate = std::move(queue.front());
         queue.pop_front();
         if (auto owner = candidate.owner.lock()) {
-            return ComputeWork{candidate.program, std::move(owner)};
+            return ComputeWork{candidate.program, std::move(owner), candidate.created};
         }
         attempted_compute.erase(candidate.program.hash);
     }
@@ -421,6 +547,21 @@ std::shared_ptr<const void> ProgramWarmup::Revive(Candidate& candidate) {
     return {};
 }
 
+ProgramWarmup::Recipe ProgramWarmup::Adjusted(const History& history, Recipe recipe, bool feeds) {
+    if (feeds) {
+        history.input_use.FillMissing(recipe.state.vertex_types);
+    }
+    history.input_use.Correct(recipe.state.vertex_types);
+    return recipe;
+}
+
+bool ProgramWarmup::TriedFirstChoice(const History& history, const Signature& signature,
+                                     const Selection& selection) const {
+    const Recipe recipe = Adjusted(history, selection.recipes.front(), feeds_missing_inputs);
+    return std::ranges::find(history.recipes, Fingerprint(signature, recipe)) !=
+           history.recipes.end();
+}
+
 std::optional<ProgramWarmup::Work> ProgramWarmup::Take(Candidate candidate) {
     auto owner = Revive(candidate);
     if (!owner) {
@@ -437,23 +578,16 @@ std::optional<ProgramWarmup::Work> ProgramWarmup::Take(Candidate candidate) {
     if (tried.size() >= MAX_RECIPES) {
         return {};
     }
-    Selection selection = Select(*candidate.signature);
-    for (Recipe& recipe : selection.recipes) {
-        const InputUse& use = programs[program].input_use;
-        if (feeds_missing_inputs) {
-            use.FillMissing(recipe.state.vertex_types);
-        }
-        use.Correct(recipe.state.vertex_types);
+    const Selection selection = Select(*candidate.signature);
+    for (const Recipe& choice : selection.recipes) {
+        const Recipe recipe = Adjusted(programs[program], choice, feeds_missing_inputs);
         const u64 fingerprint = Fingerprint(*candidate.signature, recipe);
         if (std::ranges::find(tried, fingerprint) != tried.end()) {
             continue;
         }
-        if (tried.empty()) {
-            programs[program].started = Clock::now();
-        }
         ++(tried.empty() ? first_uses.recipes_prepared : first_uses.alternates_prepared);
         tried.push_back(fingerprint);
-        Work work{candidate.stages, std::move(owner), recipe};
+        Work work{candidate.stages, std::move(owner), recipe, programs[program].created};
         alternates.Push(std::move(candidate));
         return work;
     }
@@ -465,9 +599,15 @@ std::optional<ProgramWarmup::Work> ProgramWarmup::Next() {
     if (by_output.empty()) {
         return {};
     }
+    if (std::exchange(shapes_drawn, false)) {
+        pending.RankAgain();
+        guesses.RankAgain();
+        alternates.RankAgain();
+    }
     for (size_t scanned = 0; scanned < SCAN_LIMIT; ++scanned) {
         std::optional<Work> work;
-        if (!pending.Empty()) {
+        const bool guess = guesses.HighestRank() > pending.HighestRank();
+        if (!pending.Empty() && !guess) {
             Candidate candidate = pending.Pop();
             if (!Revive(candidate)) {
                 continue;
@@ -475,13 +615,26 @@ std::optional<ProgramWarmup::Work> ProgramWarmup::Next() {
             if (!candidate.signature) {
                 candidate.signature = Describe(candidate.stages);
             }
-            if (!Select(*candidate.signature).matched) {
+            const Selection selection = Select(*candidate.signature);
+            const History& history = programs[Identify(candidate.stages)];
+            if (!history.recipes.empty() &&
+                (!selection.matched ||
+                 TriedFirstChoice(history, *candidate.signature, selection))) {
+                alternates.Push(std::move(candidate));
+                continue;
+            }
+            if (!selection.matched) {
                 guesses.Push(std::move(candidate));
                 continue;
             }
             work = Take(std::move(candidate));
         } else if (!guesses.Empty()) {
-            work = Take(guesses.Pop());
+            Candidate candidate = guesses.Pop();
+            if (!programs[Identify(candidate.stages)].recipes.empty()) {
+                alternates.Push(std::move(candidate));
+                continue;
+            }
+            work = Take(std::move(candidate));
         } else if (!alternates.Empty()) {
             work = Take(alternates.Pop());
         } else if (profiles_changed && !settled.empty()) {

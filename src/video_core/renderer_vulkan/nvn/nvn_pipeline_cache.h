@@ -7,6 +7,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstring>
 #include <filesystem>
@@ -23,6 +24,7 @@
 #include "video_core/nvn/shader/nvn_descriptor_layout.h"
 #include "video_core/nvn/shader/nvn_program_map.h"
 #include "video_core/renderer_vulkan/nvn/nvn_descriptor_template.h"
+#include "video_core/shader_warm/library_programs.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
 namespace VideoCore {
@@ -200,11 +202,27 @@ struct GraphicsRequest {
     const TextureOracle* oracle{};
     const InputsProvider* inputs{};
     const GuestRenderPassKey* guest_targets{};
+    u64 urgency{1};
+};
+
+namespace Detail {
+struct PendingKey;
+}
+
+struct PipelineBatch {
+    struct Entry {
+        std::shared_ptr<Detail::PendingKey> key;
+        u64 urgency{};
+    };
+    std::vector<Entry> entries;
 };
 
 [[nodiscard]] bool StoresGlobalMemory(const GraphicsRequest& request) noexcept;
 
 [[nodiscard]] bool ShadesEarlierDepth(const GraphicsFixedState& state) noexcept;
+
+[[nodiscard]] bool LaysDownDepth(const GraphicsFixedState& state,
+                                 bool has_color_target) noexcept;
 
 [[nodiscard]] constexpr bool MaySkipUnbuiltDraw(bool stores_memory, bool depth_target,
                                                 u32 element_count,
@@ -347,6 +365,7 @@ struct PipelineCacheOptions {
     VideoCore::LoadProgressSink* load_progress{};
     bool raw_miss_reporting{false};
     bool dedup_dynamic_state{false};
+    VideoCommon::ShaderWarm::LibraryProgramSource library_programs{};
 };
 
 struct PipelineCacheStats {
@@ -367,6 +386,7 @@ struct PipelineCacheStats {
     u64 prefetch_used{};
     u64 gpl_fast_links{};
     u64 gpl_cached_links{};
+    u64 draws_linked_ready{};
     u64 gpl_translations_reused{};
     u64 stages_reused{};
     u64 gpl_modules_reused{};
@@ -374,6 +394,9 @@ struct PipelineCacheStats {
     u64 gpl_optimized{};
     u64 gpl_shader_sets_warmed{};
     u64 compute_programs_warmed{};
+    u64 library_compiled{};
+    u64 library_used{};
+    u64 library_used_other{};
     u64 programs_prepared{};
     u64 graphics_pipelines{};
     u64 compute_pipelines{};
@@ -396,7 +419,13 @@ public:
                                                                 bool* not_ready = nullptr,
                 const std::function<void(u64)>& look_ahead = {});
     [[nodiscard]] bool CanPrefetch() const;
+    [[nodiscard]] bool ScansWholeSubmissions() const;
+    void SetPrefetchReach(bool whole_submission);
+    void NoteWholeScan(std::chrono::nanoseconds elapsed, size_t draws, bool complete);
     void PrefetchGraphics(const GraphicsRequest& request, u64 current_key);
+    [[nodiscard]] bool WouldWait(const GraphicsRequest& request);
+    void RequestGraphics(const GraphicsRequest& request, PipelineBatch& batch);
+    [[nodiscard]] size_t WaitForBatch(PipelineBatch& batch, std::chrono::nanoseconds limit);
     bool PrefetchCompute(const ComputeRequest& request, u64 skip_hash, bool movie = false);
     [[nodiscard]] std::shared_ptr<ComputePipeline> GetCompute(
         const ComputeRequest& request, bool* not_ready = nullptr,

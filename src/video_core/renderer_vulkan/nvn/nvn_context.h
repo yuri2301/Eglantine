@@ -13,6 +13,7 @@
 #include "core/frontend/framebuffer_layout.h"
 #include "video_core/nvn/sink.h"
 #include "video_core/renderer_vulkan/nvn/nvn_vtxcov.h"
+#include "video_core/shader_warm/library_programs.h"
 
 namespace Core::Frontend {
 class EmuWindow;
@@ -109,6 +110,7 @@ struct ContextOptions {
     std::function<void()> on_queue_submit{};
     std::optional<u32> barrier_merge{};
     std::chrono::seconds shader_refresh_interval{60};
+    VideoCommon::ShaderWarm::LibraryProgramSource library_programs{};
 };
 
 struct ContextStats {
@@ -243,7 +245,8 @@ public:
     Context(const Device& device, Scheduler& scheduler, PresentManager& present_manager,
             Core::Frontend::EmuWindow& render_window, VideoCore::ShaderNotify& shader_notify,
             VideoCore::LoadProgressSink& load_progress,
-            std::function<void()> on_queue_submit = {});
+            std::function<void()> on_queue_submit = {},
+            VideoCommon::ShaderWarm::LibraryProgramSource library_programs = {});
 
     Context(const Device& device, std::mutex& submit_mutex, std::unique_ptr<PresentTarget> present,
             ContextOptions options = {});

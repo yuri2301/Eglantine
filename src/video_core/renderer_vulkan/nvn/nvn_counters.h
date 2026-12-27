@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "common/common_types.h"
+#include "common/frame_stats.h"
 #include "video_core/nvn/timestamp_mode.h"
 #include "video_core/renderer_vulkan/nvn/nvn_condition_prefetch.h"
 #include "video_core/vulkan_common/vulkan_device.h"
@@ -407,6 +408,7 @@ private:
     VideoCommon::Nvn::GpuClockMap clock_map{VideoCommon::Nvn::GpuClockMap::PolicyFromEnvironment()};
     u64 last_ticks{};
     u64 tick_epoch{};
+    Common::FrameStats::BusyClock gpu_busy;
 
     CounterEngineStats stats;
 };
