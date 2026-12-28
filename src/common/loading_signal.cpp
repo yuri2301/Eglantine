@@ -17,6 +17,7 @@ std::atomic<bool> active{};
 std::atomic<bool> light{};
 std::atomic<u64> gpu_busy_ns{};
 std::atomic<float> gpu_load{};
+std::atomic<ShaderSave> shader_save{ShaderSave::None};
 
 u64 Advance(std::optional<u64>& last, u64 total) {
     const u64 previous = std::exchange(last, total).value_or(total);
@@ -55,6 +56,14 @@ void LoadMeter::Note(u64 total_busy_ns, Clock::time_point now) {
     }
     window_start = now;
     busy_before = total_busy_ns;
+}
+
+void SetShaderSave(ShaderSave state) noexcept {
+    shader_save.store(state, std::memory_order_release);
+}
+
+ShaderSave GetShaderSave() noexcept {
+    return shader_save.load(std::memory_order_acquire);
 }
 
 float GpuLoad() noexcept {

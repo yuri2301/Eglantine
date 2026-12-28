@@ -255,5 +255,9 @@ Pitoco merges Eglantine `1c6b6e8fc7` (December 27, late).
 
 The route differed between rows, so this is a trend, not a benchmark.
 
-- **Preset:** Graphics path VTX-HLE, render target 1440p (the console's own docked size), frame pacing 60 FPS and speed limit 100%. Mario Kart World and Bananza get the last two as well. The CPU and GPU clock settings have no effect on Switch 2 games on this path.
+- **Preset:** Graphics path VTX-HLE, frame pacing 60 FPS and speed limit 100%. Mario Kart World and Bananza get the same. Ocarina also gets render target 1080p and DLSS Replacement "NVIDIA DLSS", because this PC's monitor is 1080p. The game's 1920x1080 picture is then drawn at 1440x810, and DLSS builds the game's 2560x1440 output from it.
+- **DLSS Replacement "Game's own DLSS":** that network cannot run here, so the setting used to end in FSR 1, even with NVIDIA DLSS turned on. It now runs NVIDIA DLSS when "Use NVIDIA DLSS" is on.
+- **GPU clock on this path:** Boost and Overclock divide the GPU time that a Switch 2 game reads by 4 and 16. The PC's card does not run faster. The CPU clock has no effect.
+- **Closing the window:** the shaders are saved about 6 s after the request. Freeing the game's memory then took 10 to 25 s more, and the window looked stuck. Pitoco now exits 1.5 s after the shaders are saved (`ExitOnceShadersAreSaved`). When they are not saved in time, it waits up to 20 s longer before it gives up; before, it could exit without saving them.
+- **Open:** one 0.5.8 session with DLSS lost the Vulkan device at a scene start, 20 s after DLSS first ran (log of December 27). The cause is unknown. "AMD FSR" is the fallback.
 - **Saving:** the box that saves the recommended settings to the game's configuration is now ticked by default. Before, accepted settings only lasted for one launch.

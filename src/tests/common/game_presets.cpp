@@ -170,6 +170,16 @@ TEST_CASE("Mario Kart World, Ocarina of Time and Bananza presets run on VTX-HLE 
     }
 }
 
+TEST_CASE("Ocarina of Time preset renders for 1080p with NVIDIA DLSS", "[game_presets]") {
+    auto settings = std::make_unique<Settings::Values>();
+    settings->nx2_render_target.SetValue(Settings::Nx2RenderTarget::Target1440p);
+    settings->upscaler.SetGlobal(false);
+    settings->upscaler.SetValue(Settings::Upscaler::Game);
+    REQUIRE(Settings::ApplyGamePreset(*settings, Settings::OcarinaOfTimeProgramId, true));
+    CHECK(settings->nx2_render_target.GetValue() == Settings::Nx2RenderTarget::Target1080p);
+    CHECK(settings->upscaler.GetValue() == Settings::Upscaler::Dlss);
+}
+
 TEST_CASE("Donkey Kong Bananza preset uses real GPU time and no memory operation sync",
           "[game_presets]") {
     auto settings = std::make_unique<Settings::Values>();

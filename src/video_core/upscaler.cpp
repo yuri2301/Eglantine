@@ -8,7 +8,8 @@
 namespace VideoCore::Upscaler {
 
 Settings::Upscaler Effective() {
-    return Settings::values.upscaler.GetValue();
+    return ResolveGameNetwork(Settings::values.upscaler.GetValue(),
+                              Settings::values.nvidia_dlss.GetValue());
 }
 
 void ResetSession() noexcept {}

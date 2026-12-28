@@ -28,6 +28,7 @@
 
 #include "common/cityhash.h"
 #include "common/frame_stats.h"
+#include "common/loading_signal.h"
 #include "common/logging.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
@@ -692,6 +693,7 @@ PipelineCache::Impl::Impl(const Device& device_, PipelineCacheOptions options_)
         }
     }
     if (disk) {
+        Common::Loading::SetShaderSave(Common::Loading::ShaderSave::Pending);
         loader = std::jthread([this](std::stop_token stop) { RunLoader(stop); });
     }
 }
@@ -736,6 +738,9 @@ PipelineCache::Impl::~Impl() {
         writer.Post([this] { WriteVkCache(); });
     }
     writer.Shutdown();
+    if (DiskEnabled()) {
+        Common::Loading::SetShaderSave(Common::Loading::ShaderSave::Done);
+    }
     LogCounts();
 }
 

@@ -23,6 +23,7 @@
 #include "common/frame_stats.h"
 #include "common/fs/path_util.h"
 #include "common/game_presets.h"
+#include "common/loading_signal.h"
 #include "common/settings.h"
 #include "common/settings_enums.h"
 #include "common/thread.h"
@@ -437,6 +438,9 @@ constexpr int default_mouse_hide_timeout = 2500;
 constexpr int default_input_update_timeout = 1;
 constexpr int EmuThreadStopTimeoutMs = 10'000;
 constexpr int EmuThreadAbandonWaitMs = 5'000;
+constexpr int ShaderSaveExtraWaits = 2;
+constexpr int CloseExitPollMs = 250;
+constexpr int CloseExitGracePolls = 6;
 
 constexpr size_t CopyBufferSize = 1_MiB;
 
@@ -3860,7 +3864,29 @@ void MainWindow::OnEmulationStopTimeExpired() {
         emu_terminate_timer.start(EmuThreadStopTimeoutMs);
         connect(&emu_terminate_timer, &QTimer::timeout, this, &MainWindow::OnEmulationStopTimeout,
                 Qt::UniqueConnection);
+        shader_save_waits = 0;
+        close_exit_polls = 0;
+        close_exit_timer.start(CloseExitPollMs);
+        connect(&close_exit_timer, &QTimer::timeout, this, &MainWindow::ExitOnceShadersAreSaved,
+                Qt::UniqueConnection);
     }
+}
+
+void MainWindow::ExitOnceShadersAreSaved() {
+    if (!QtCommon::emu_thread || !emulation_running || emu_thread_abandoned ||
+        QtCommon::emu_thread->HasStopped()) {
+        close_exit_timer.stop();
+        return;
+    }
+    if (!close_pending || restart_pending ||
+        Common::Loading::GetShaderSave() != Common::Loading::ShaderSave::Done ||
+        ++close_exit_polls < CloseExitGracePolls) {
+        return;
+    }
+    close_exit_timer.stop();
+    emu_thread_abandoned = true;
+    LOG_INFO(Frontend, "Shaders are saved; exiting without freeing the emulated system's memory");
+    FinishAbandonedShutdown();
 }
 
 void MainWindow::OnEmulationStopTimeout() {
@@ -3874,6 +3900,14 @@ void MainWindow::OnEmulationStopTimeout() {
                 EmuThreadStopTimeoutMs);
     QtCommon::system->RequestStop();
     QtCommon::emu_thread->ForceStop();
+
+    if (Common::Loading::GetShaderSave() == Common::Loading::ShaderSave::Pending &&
+        shader_save_waits < ShaderSaveExtraWaits) {
+        ++shader_save_waits;
+        LOG_WARNING(Frontend, "Shaders are not saved yet; waiting for them");
+        emu_terminate_timer.start(EmuThreadStopTimeoutMs);
+        return;
+    }
 
     if (QtCommon::emu_thread->WaitForStop(std::chrono::milliseconds(EmuThreadAbandonWaitMs))) {
         OnEmulationStopped();
@@ -3898,6 +3932,7 @@ void MainWindow::AbandonEmulationThread() {
 void MainWindow::FinishAbandonedShutdown() {
     shutdown_timer.stop();
     emu_terminate_timer.stop();
+    close_exit_timer.stop();
     status_bar_update_timer.stop();
     emulation_running = false;
 
@@ -3925,6 +3960,7 @@ void MainWindow::OnEmulationStopped() {
         return;
     }
     ++emulation_stop_count;
+    Common::Loading::SetShaderSave(Common::Loading::ShaderSave::None);
     if (emu_thread_abandoned) {
         FinishAbandonedShutdown();
         return;
@@ -3939,6 +3975,7 @@ void MainWindow::OnEmulationStopped() {
     HideFullscreen();
     shutdown_timer.stop();
     emu_terminate_timer.stop();
+    close_exit_timer.stop();
     if (QtCommon::emu_thread) {
         QtCommon::emu_thread->disconnect();
         QtCommon::emu_thread->wait();
@@ -4038,6 +4075,7 @@ void MainWindow::ShutdownGame() {
         return;
     }
     emu_terminate_timer.stop();
+    close_exit_timer.stop();
     QtCommon::emu_thread->ForceStop();
 
     if (!QtCommon::emu_thread->WaitForStop(std::chrono::milliseconds(EmuThreadStopTimeoutMs))) {

@@ -77,4 +77,14 @@ void NoteGpuBusy(u64 busy_ns) noexcept;
 
 void NoteFrame(u64 total_draws, u64 total_dispatches);
 
+enum class ShaderSave : u32 {
+    None,
+    Pending,
+    Done,
+};
+
+void SetShaderSave(ShaderSave state) noexcept;
+
+[[nodiscard]] ShaderSave GetShaderSave() noexcept;
+
 }

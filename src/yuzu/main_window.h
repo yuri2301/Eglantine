@@ -471,6 +471,7 @@ private slots:
     void OnEmulationStopped();
     void OnEmulationStopTimeExpired();
     void OnEmulationStopTimeout();
+    void ExitOnceShadersAreSaved();
 
 #ifdef ENABLE_UPDATE_CHECKER
     void OnEmulatorUpdateAvailable();
@@ -564,6 +565,9 @@ private:
     LoadingScreen* loading_screen = nullptr;
     QTimer shutdown_timer;
     QTimer emu_terminate_timer;
+    QTimer close_exit_timer;
+    int shader_save_waits = 0;
+    int close_exit_polls = 0;
     bool emu_thread_abandoned = false;
     OverlayDialog* shutdown_dialog{};
     PerformanceOverlay* perf_overlay = nullptr;

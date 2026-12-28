@@ -355,6 +355,19 @@ u8 LinearByte(u8 srgb) {
 
 }
 
+TEST_CASE("The game network setting runs NVIDIA DLSS when NVIDIA DLSS is turned on",
+          "[nvn][upscale]") {
+    using Settings::Upscaler;
+    using VideoCore::Upscaler::ResolveGameNetwork;
+    STATIC_REQUIRE(ResolveGameNetwork(Upscaler::Game, true) == Upscaler::Dlss);
+    STATIC_REQUIRE(ResolveGameNetwork(Upscaler::Game, false) == Upscaler::Game);
+    for (const Upscaler setting : {Upscaler::Auto, Upscaler::Fsr, Upscaler::Bilinear,
+                                   Upscaler::Dlss, Upscaler::Dlaa}) {
+        CHECK(ResolveGameNetwork(setting, true) == setting);
+        CHECK(ResolveGameNetwork(setting, false) == setting);
+    }
+}
+
 TEST_CASE("NVN upscale: rectangle clipping keeps the visible input and output rectangles",
           "[nvn][upscale]") {
     const auto identity = VideoCore::Upscaler::ClipUpscaleRects(

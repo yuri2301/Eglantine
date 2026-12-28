@@ -118,6 +118,11 @@ struct Rect {
     return setting;
 }
 
+[[nodiscard]] constexpr Settings::Upscaler ResolveGameNetwork(Settings::Upscaler setting,
+                                                              bool nvidia_dlss) noexcept {
+    return setting == Settings::Upscaler::Game && nvidia_dlss ? Settings::Upscaler::Dlss : setting;
+}
+
 [[nodiscard]] Settings::Upscaler Effective();
 
 void ResetSession() noexcept;
