@@ -261,6 +261,7 @@ struct DrawCounters {
     ReplayCounter depth_passes_left_out{};
     ReplayCounter pass_begins{};
     ReplayCounter sampled_in_general{};
+    ReplayCounter repeated_descriptors{};
     ReplayCounter image_set_hits{};
     ReplayCounter image_set_misses{};
     ReplayCounter table_entries_empty{};

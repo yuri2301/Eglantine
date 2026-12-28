@@ -710,6 +710,39 @@ private:
 
     bool BuildDescriptors(PipelineBase& pipeline, DrawPlan& plan, bool graphics);
     bool PrepareOutsidePass(DrawPlan& plan);
+    struct DescriptorStamp {
+        const GraphicsPipeline* pipeline{};
+        u64 submission_seq{};
+        u64 flight_seq{};
+        u64 uniform_gen{};
+        std::array<u64, BIND_STAGES> storage_gen{};
+        std::array<u64, BIND_STAGES> handle_gen{};
+        u64 push_gen{};
+        u32 texture_pool_base{};
+        u32 sampler_pool_base{};
+        u32 alpha_ref_bits{};
+        u64 textures{};
+        u64 samplers{};
+        u64 pool_gen{};
+        u64 mapping_gen{};
+        u64 alias_gen{};
+        u64 snapshot_epoch{};
+        size_t snapshot_ranges{};
+        u64 shadow_revision{};
+        size_t inline_updates{};
+        bool operator==(const DescriptorStamp&) const = default;
+    };
+    [[nodiscard]] DescriptorStamp CurrentDescriptorStamp(const GraphicsPipeline& pipeline) const;
+    [[nodiscard]] bool MayRepeatDescriptors(const GraphicsPipeline& pipeline) const;
+    [[nodiscard]] bool RepeatsDescriptors(const GraphicsPipeline& pipeline, const DrawPlan& plan);
+    void KeepDescriptors(const GraphicsPipeline& pipeline, const DrawPlan& plan,
+                         size_t descriptor_ranges);
+    [[nodiscard]] bool RepeatedDrawStaysInPass(DrawPlan& plan);
+    [[nodiscard]] static u64 ViewEpochsOf(const DrawPlan& plan);
+    DescriptorStamp kept_descriptors;
+    u64 kept_view_epochs{};
+    size_t kept_ranges{};
+    bool descriptors_kept{false};
     struct BindlessState {
         bool failed{false};
         vk::DescriptorSetLayout layout;
@@ -992,7 +1025,7 @@ private:
     bool pass_buffer_writes{false};
     PassReadTracker pass_reads;
     [[nodiscard]] bool WritesOrderedPassReads(const DrawPlan& plan);
-    void NotePassReads(const DrawPlan& plan);
+    void NotePassReads(const DrawPlan& plan, size_t first_range = 0);
     BindingRepeats binding_repeats;
     void NoteIndirectReads(const BufferRef* args, u64 args_size, const BufferRef* count);
     bool targets_dirty{true};
@@ -1160,6 +1193,7 @@ private:
     std::array<ComputeMemo, 16> compute_memo;
     u64 bank_clock{0};
     u64 compute_uniform_gen{0};
+    u64 graphics_uniform_gen{0};
     std::array<u64, BIND_STAGES> storage_gen{};
     std::array<u64, BIND_STAGES> handle_gen{};
     std::array<u64, 2> push_gen{};

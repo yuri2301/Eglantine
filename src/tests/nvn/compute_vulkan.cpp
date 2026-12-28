@@ -4586,6 +4586,69 @@ TEST_CASE("NVN draw: pipeline reuse preserves changed vertex offsets", "[nvn][co
     REQUIRE(rig.context.Stats().ops_failed == 0);
 }
 
+TEST_CASE("NVN draw: a draw keeps the descriptors of the one before it only while they are current",
+          "[nvn][compute]") {
+    auto vulkan = MakeHeadlessVulkan({.nvn_hle = true});
+    if (!vulkan) {
+        SKIP("no Vulkan device");
+    }
+    constexpr u64 PROGRAM_ATTRIBUTE_UNIFORM = 129;
+    constexpr u64 NEAR_VERTICES = 0;
+    constexpr u64 FAR_VERTICES = 0x1000;
+    constexpr u64 NEAR_UNIFORM = 0x4000;
+    constexpr u64 FAR_UNIFORM = 0x4100;
+    const std::array<Inst, 6> program{{AldAttribute(0, 0x80), MovCb(1, 3, 0), AddImm(2, 255, 0),
+                                       AddImm(3, 255, F32_ONE), AstPositionWord, Exit}};
+    const bool mirrors = GENERATE(false, true);
+    INFO("mirrors " << mirrors);
+    VertexMirrorRig rig(*vulkan, mirrors, mirrors);
+    rig.context.CreateProgram(MakeVertexProgram(PROGRAM_ATTRIBUTE_UNIFORM, program));
+    for (u32 i = 0; i < 1024; ++i) {
+        rig.SetVertex(i, F32_ONE_64TH);
+        rig.SetVertex(static_cast<u32>(FAR_VERTICES / 4) + i, F32_FIVE);
+    }
+    rig.SetVertex(NEAR_UNIFORM / 4, F32_ONE_64TH);
+    rig.SetVertex(FAR_UNIFORM / 4, F32_FIVE);
+    for (u32 submission = 0; submission < 3; ++submission) {
+        INFO("submission " << submission);
+        std::vector<u64> list;
+        VertexMirrorRig::PushTargetSetup(list, PROGRAM_ATTRIBUTE_UNIFORM, NEAR_UNIFORM, 256);
+        VertexMirrorRig::BindVertices(list);
+        Push(list, VC::Op::ResetCounter, VC::ResetCounterPayload{.counter_type = SAMPLES_PASSED});
+        u32 samples = 1;
+        u32 expected = 0;
+        const auto draw = [&](bool visible) {
+            Push(list, VC::Op::Draw,
+                 VC::DrawPayload{.mode = 0, .first = 0, .count = samples, .instance_count = 1});
+            expected += visible ? samples : 0;
+            samples *= 2;
+        };
+        draw(true);
+        draw(true);
+        VertexMirrorRig::BindVertexBuffer(list, FAR_VERTICES);
+        draw(false);
+        VertexMirrorRig::BindVertexBuffer(list, NEAR_VERTICES);
+        draw(true);
+        VertexMirrorRig::BindUniform(list, FAR_UNIFORM, 256);
+        draw(false);
+        VertexMirrorRig::BindUniform(list, NEAR_UNIFORM, 256);
+        draw(true);
+        VertexMirrorRig::PushInlineU32(list, VERTEX_POOL_VA + NEAR_UNIFORM, F32_FIVE);
+        draw(false);
+        draw(false);
+        VertexMirrorRig::PushInlineU32(list, VERTEX_POOL_VA + NEAR_UNIFORM, F32_ONE_64TH);
+        draw(true);
+        draw(true);
+        const u64 repeated = rig.context.Stats().repeated_descriptors;
+        CHECK(rig.SubmitAndCount(list, {PROGRAM_ATTRIBUTE_UNIFORM, 1, 2}) == expected);
+        if (submission != 0) {
+            CHECK(rig.context.Stats().repeated_descriptors >= repeated + 3);
+        }
+    }
+    CHECK(rig.context.Stats().ops_failed == 0);
+    CHECK(rig.context.Stats().ops_unsupported == 0);
+}
+
 TEST_CASE("NVN draw: an input the game does not supply reads zero and one", "[nvn][compute]") {
     auto vulkan = MakeHeadlessVulkan({.nvn_hle = true, .nvn_pipeline_library = true});
     if (!vulkan) {
@@ -6231,6 +6294,10 @@ TEST_CASE("NVN draw: replay cost of many small draws", "[.draw-bench]") {
     constexpr u32 STREAMS = 3;
     constexpr u64 GEOMETRY_SIZE = 40_MiB;
     constexpr u64 UNIFORM_SIZE = 8_MiB;
+    constexpr u32 STAGE_VERTEX = 0;
+    constexpr u32 STAGE_COMPUTE = 5;
+    enum class Sharing { None, Pairs, PairsBoundAgain };
+    const auto sharing = GENERATE(Sharing::None, Sharing::Pairs, Sharing::PairsBoundAgain);
     FakeMemory memory;
     memory.Add(POOL_VA, UNIFORM_SIZE);
     memory.Add(VERTEX_POOL_VA, GEOMETRY_SIZE);
@@ -6318,10 +6385,10 @@ TEST_CASE("NVN draw: replay cost of many small draws", "[.draw-bench]") {
         Push(list, VC::Op::BindVertexStreams,
              VC::BindVertexStreamsPayload{.first = 0, .count = STREAMS},
              {reinterpret_cast<const u8*>(streams.data()), sizeof(streams)});
-        const auto uniform = [&](u32 slot, u64 offset) {
+        const auto uniform = [&](u32 slot, u64 offset, u32 stage = STAGE_VERTEX) {
             const VC::BufferRange range{POOL_VA + offset % UNIFORM_SIZE, 256};
             Push(list, VC::Op::BindUniformBuffers,
-                 VC::BindBuffersPayload{.stage = 0, .first = slot, .count = 1},
+                 VC::BindBuffersPayload{.stage = stage, .first = slot, .count = 1},
                  {reinterpret_cast<const u8*>(&range), sizeof(range)});
         };
         uniform(0, 0);
@@ -6342,7 +6409,17 @@ TEST_CASE("NVN draw: replay cost of many small draws", "[.draw-bench]") {
                      {reinterpret_cast<const u8*>(handles.data()), sizeof(handles)});
                 uniform(2, 4096 + i / 6 * 256);
             }
-            uniform(3, 1_MiB + u64{i} * 256);
+            if (sharing == Sharing::None) {
+                uniform(3, 1_MiB + u64{i} * 256);
+            } else {
+                const u32 stage =
+                    sharing == Sharing::PairsBoundAgain ? STAGE_VERTEX : STAGE_COMPUTE;
+                if (i % 2 == 0) {
+                    uniform(3, 1_MiB + u64{i} * 256);
+                }
+                uniform(3, 0, stage);
+                uniform(3, 1_MiB + u64{i / 2 * 2} * 256, stage);
+            }
             if (i % 2 == 0) {
                 uniform(4, 5_MiB + u64{i} * 256);
             }
@@ -6389,7 +6466,12 @@ TEST_CASE("NVN draw: replay cost of many small draws", "[.draw-bench]") {
     CHECK(stats.ops_unsupported == 0);
     std::ranges::sort(total);
     std::ranges::sort(draw);
-    WARN("replay us per draw: median " << total[FRAMES / 2] / 1000.0 / DRAWS << ", draws alone "
+    CHECK((stats.repeated_descriptors != 0) == (sharing == Sharing::Pairs));
+    WARN((sharing == Sharing::None    ? "own descriptors"
+          : sharing == Sharing::Pairs ? "descriptors shared by two draws"
+                                      : "shared descriptors, bound again")
+         << ", repeated " << stats.repeated_descriptors / FRAMES
+         << "; replay us per draw: median " << total[FRAMES / 2] / 1000.0 / DRAWS << ", draws alone "
                                        << draw[FRAMES / 2] / 1000.0 / DRAWS << "; fastest "
                                        << total[0] / 1000.0 / DRAWS);
 }

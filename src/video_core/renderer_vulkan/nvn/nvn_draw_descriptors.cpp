@@ -2706,7 +2706,7 @@ bool DrawContext::WritesOrderedPassReads(const DrawPlan& plan) {
            });
 }
 
-void DrawContext::NotePassReads(const DrawPlan& plan) {
+void DrawContext::NotePassReads(const DrawPlan& plan, size_t first_range) {
     if (plan.raw_global) {
         pass_reads.NoteUnknownRead();
         return;
@@ -2714,7 +2714,7 @@ void DrawContext::NotePassReads(const DrawPlan& plan) {
     if (pass_reads.CoversAllReads()) {
         return;
     }
-    for (const DrawPlan::RangeUse& use : plan.ranges) {
+    for (const DrawPlan::RangeUse& use : std::span{plan.ranges}.subspan(first_range)) {
         pass_reads.NoteRead(use.pool, use.offset, use.offset + use.size);
     }
     if (plan.tracked_images) {
@@ -2724,6 +2724,112 @@ void DrawContext::NotePassReads(const DrawPlan& plan) {
             }
         }
     }
+}
+
+DrawContext::DescriptorStamp DrawContext::CurrentDescriptorStamp(
+    const GraphicsPipeline& active) const {
+    return {
+        .pipeline = &active,
+        .submission_seq = submission->seq,
+        .flight_seq = host->HostFlight().seq,
+        .uniform_gen = graphics_uniform_gen,
+        .storage_gen = storage_gen,
+        .handle_gen = handle_gen,
+        .push_gen = push_gen[0],
+        .texture_pool_base = texture_pool_base,
+        .sampler_pool_base = sampler_pool_base,
+        .alpha_ref_bits = fixed.alpha_ref_bits,
+        .textures = impl.texture_change_epoch,
+        .samplers = resources.samplers_epoch,
+        .pool_gen = impl.pool_generation.load(std::memory_order_acquire),
+        .mapping_gen = impl.mkw_mapping_generation,
+        .alias_gen = impl.ro_alias_generation,
+        .snapshot_epoch = usnap.Epoch(),
+        .snapshot_ranges = usnap.LiveRanges(),
+        .shadow_revision = shadow_revision,
+        .inline_updates = inline_updates.size(),
+    };
+}
+
+u64 DrawContext::ViewEpochsOf(const DrawPlan& plan) {
+    u64 epochs = plan.bindings.size();
+    for (const DrawPlan::ImageBinding& binding : plan.bindings) {
+        epochs = (epochs ^ binding.texture->storage->view_epoch) * 0x9E3779B97F4A7C15ull;
+    }
+    return epochs;
+}
+
+bool DrawContext::MayRepeatDescriptors(const GraphicsPipeline& active) const {
+    const VC::DescriptorLayout& layout = active.descriptors;
+    const Debug::Config& debug = Debug::Get();
+    return pass_open && submission != nullptr && !pass_read_only_depth && !active.mesh &&
+           !layout.uses_raw_global_memory && !layout.uses_bindless_table && impl.state_cache &&
+           !costsplit && cs_mode == CostSplit::Mode::Count && !diag_bindings &&
+           !impl.debug_capture && !debug.no_state_elide && !Debug::Tracing() &&
+           !VideoCommon::PathDiff::Enabled() && !impl.RescaleFactor().Active();
+}
+
+void DrawContext::KeepDescriptors(const GraphicsPipeline& active, const DrawPlan& plan,
+                                  size_t descriptor_ranges) {
+    descriptors_kept = MayRepeatDescriptors(active) && scratch_template_ok &&
+                       scratch_views.empty() && !plan.read_only_depth && !plan.buffer_writes &&
+                       !plan.image_writes && !plan.flush_inline && plan.feedback.empty() &&
+                       plan.uniform_copies.empty() && plan.gpu_written.empty() &&
+                       bound_state.HoldsTemplateDescriptors(active.layout,
+                                                            active.descriptors.UsesPushConstants());
+    if (descriptors_kept) {
+        kept_descriptors = CurrentDescriptorStamp(active);
+        kept_view_epochs = ViewEpochsOf(plan);
+        kept_ranges = descriptor_ranges;
+    }
+}
+
+bool DrawContext::RepeatsDescriptors(const GraphicsPipeline& active, const DrawPlan& plan) {
+    if (!descriptors_kept || !extra_uses.empty() || !MayRepeatDescriptors(active) ||
+        !bound_state.HoldsTemplateDescriptors(active.layout, active.descriptors.UsesPushConstants()) ||
+        kept_descriptors != CurrentDescriptorStamp(active) ||
+        kept_view_epochs != ViewEpochsOf(plan) ||
+        (host->HostReportsPending() && host->HostOrderedReportsPending())) {
+        return false;
+    }
+    return std::ranges::all_of(
+        std::span{plan.ranges}.first(kept_ranges), [&](const DrawPlan::RangeUse& use) {
+            Pool& pool = *use.pool;
+            if (pool.pending.load(std::memory_order_acquire) || pool.upload_pending ||
+                (pool.backing == Pool::Backing::Mirror && !use.direct_imported)) {
+                return false;
+            }
+            const PoolMirror* const mirror = pool.vram_mirror.get();
+            return !use.redirected || mirror == nullptr ||
+                   scratch_buffers[use.info_index].buffer != *mirror->buffer ||
+                   impl.MirrorCurrent(pool, use.offset, use.size);
+        });
+}
+
+bool DrawContext::RepeatedDrawStaysInPass(DrawPlan& plan) {
+    if (!pass_open || pass_read_only_depth) {
+        return false;
+    }
+    const u64 seq = host->HostFlight().seq;
+    const u64 present = impl.stats.presents.load(std::memory_order_relaxed);
+    for (const DrawPlan::ImageUse& use : plan.images) {
+        Storage& s = *use.storage;
+        if (!use.sample_only || use.is_storage_image || s.current_layout != use.layout ||
+            s.pending_unrestricted_formats || use.view_format_needs_unrestricted ||
+            (use.view_format != VK_FORMAT_UNDEFINED && !s.FormatListAllows(use.view_format)) ||
+            s.last_used_seq != seq || !impl.StorageCurrent(s, seq)) {
+            return false;
+        }
+        s.last_used_present = present;
+    }
+    for (const DrawPlan::RangeUse& use : std::span{plan.ranges}.subspan(kept_ranges)) {
+        if ((use.pool->backing == Pool::Backing::Mirror && !use.direct_imported) ||
+            (!shadows.empty() && use.pool->SharesGuestMemory() && MayHaveShadow(*use.pool))) {
+            return false;
+        }
+    }
+    NotePassReads(plan, kept_ranges);
+    return true;
 }
 
 bool DrawContext::PrepareOutsidePass(DrawPlan& plan) {

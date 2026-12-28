@@ -279,6 +279,17 @@ TEST_CASE("NVN pass state: template descriptors elide identical buffer and image
         REQUIRE_FALSE(state.TakeTemplateDescriptors(layout, buffers, next_images));
         REQUIRE(state.TakeTemplateDescriptors(layout, buffers, next_images));
     }
+    SECTION("a repeated draw may keep them only while they are still bound") {
+        REQUIRE(state.HoldsTemplateDescriptors(layout, false));
+        REQUIRE_FALSE(state.HoldsTemplateDescriptors(layout, true));
+        REQUIRE_FALSE(state.HoldsTemplateDescriptors(Handle<VkPipelineLayout>(0x200), false));
+        state.ForgetDescriptors();
+        REQUIRE_FALSE(state.HoldsTemplateDescriptors(layout, false));
+        REQUIRE_FALSE(state.TakeTemplateDescriptors(layout, buffers, images));
+        REQUIRE(state.HoldsTemplateDescriptors(layout, false));
+        state.Reset();
+        REQUIRE_FALSE(state.HoldsTemplateDescriptors(layout, false));
+    }
     SECTION("a different pipeline layout invalidates template descriptors") {
         const auto other = Handle<VkPipelineLayout>(0x200);
         state.OnPipelineBind(other, true);

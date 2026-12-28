@@ -2925,6 +2925,17 @@ user settings): on the Batch C tree the whole run was 4.4 fps with and without t
 regression of that tree dominated), so the speed effect is not demonstrated; the draw cost per call
 (1.3-1.6 us in the shadow passes) is still open, see the gpuprof numbers above.
 
+**Draws that change no descriptor input.** The tracking above skips the recording, but the
+descriptors were still built and compared. After a draw whose descriptors are known to be bound,
+`KeepDescriptors` stores a `DescriptorStamp`: the pipeline, the submission, and the generation of every
+input (graphics uniform, storage and handle bindings, push constants, textures, samplers, pools,
+mappings, uniform snapshot, shadows, inline updates). When the next draw has the same stamp,
+`RepeatsDescriptors` checks the pools and mirrors it reads once more and the draw goes on with the
+image and buffer uses of the plan before it; only its vertex and index ranges are resolved. Anything that
+changes what a descriptor would contain must change a field of the stamp. Draws that write buffers or
+images, use raw global memory or the bindless table, or need feedback copies never take this path.
+Counter: `draws that kept the descriptors of the draw before them`. Benchmark: `[.draw-bench]`.
+
 ## Vertex staging (`nvn_vertex_stage.h`, `nvn_vertex_stage_gpu.h`, `DrawContext::StageVertexRanges`, tests `pass_state.cpp`)
 
 Guest geometry lives in imported host memory (`Pool::Backing::Imported`), so every vertex fetch crosses

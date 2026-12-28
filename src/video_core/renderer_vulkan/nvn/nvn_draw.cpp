@@ -214,6 +214,7 @@ void DrawContext::OnSegmentBegin(bool keep_shadows) {
     pass_buffer_writes = false;
     pass_reads.Clear();
     binding_repeats.EndPass();
+    descriptors_kept = false;
     pass_has_color = false;
     pass_has_depth = false;
     pipeline_dirty = true;
@@ -685,6 +686,9 @@ void DrawContext::BindBuffers(const VC::RecordHeader* header, bool uniform) {
     if (uniform) {
         if (p->stage == STAGE_COMPUTE && (Debug::Get().no_state_elide || changed)) {
             compute_uniform_gen = ++bank_clock;
+        }
+        if (p->stage != STAGE_COMPUTE && (Debug::Get().no_state_elide || changed)) {
+            ++graphics_uniform_gen;
         }
     } else if (Debug::Get().no_state_elide || changed) {
         storage_gen[p->stage] = ++bank_clock;
@@ -1622,6 +1626,7 @@ void DrawContext::EndPass(BreakCause cause) {
         }
         pass_reads.Clear();
         binding_repeats.EndPass();
+        descriptors_kept = false;
         bound_pipeline = VK_NULL_HANDLE;
         bound_state.Reset();
         host->HostPassEnded();
@@ -1641,6 +1646,7 @@ void DrawContext::FlushInlineUpdates() {
     if (inline_updates.empty()) {
         return;
     }
+    descriptors_kept = false;
     GpuProf::Flight* const prof = ProfFlight();
     const GpuProf::Scope prof_scope{
         prof, prof ? host->HostCmd() : vk::CommandBuffer{},
@@ -1759,6 +1765,7 @@ bool DirectVertexMirror(const Context::Impl& impl) {
 void DrawContext::OnPoolWrite(const Pool& pool, u64 offset, u64 size) {
     InvalidateInlineUniformCopies(pool, offset, size);
     if (size != 0) {
+        descriptors_kept = false;
         NoteGpuWrite(pool.address + offset, size);
     }
     if ((staged_vertex.empty() && stage_covered_end == nullptr) || size == 0) {
@@ -3889,15 +3896,21 @@ bool DrawContext::PrepareDraw(u32 mode, u32 element_count, const IndexRange* ind
     }
 
     DrawPlan& plan = draw_plan;
-    plan.Clear();
-    for (const auto& use : extra_uses) {
-        plan.UseRange(use.pool, use.offset, use.size, use.write);
+    bool repeats = RepeatsDescriptors(*active, plan);
+    if (repeats) {
+        plan.ranges.resize(kept_ranges);
+    } else {
+        descriptors_kept = false;
+        plan.Clear();
+        for (const auto& use : extra_uses) {
+            plan.UseRange(use.pool, use.offset, use.size, use.write);
+        }
+        extra_uses.clear();
     }
-    extra_uses.clear();
     dbg_notes.clear();
     const bool capture_sampled_now = impl.debug_capture && CaptureWantsSampled();
     diag_bindings = Common::DiagRequest::TextureBudget().Active() || capture_sampled_now;
-    const bool descriptors_built = BuildDescriptors(*active, plan, true);
+    const bool descriptors_built = repeats || BuildDescriptors(*active, plan, true);
     if (diag_bindings) {
         diag_bindings = false;
         if (descriptors_built) {
@@ -3919,6 +3932,7 @@ bool DrawContext::PrepareDraw(u32 mode, u32 element_count, const IndexRange* ind
         host->HostUnsupported("Draw", "the bindless texture table cannot be created");
         return false;
     }
+    const size_t descriptor_ranges = plan.ranges.size();
     if (!active->mesh && (vertex_layout_dirty || vertex_input_read != active->attributes_read ||
                           vertex_input_types != active->input_types)) {
         vertex_issues.clear();
@@ -4025,7 +4039,23 @@ bool DrawContext::PrepareDraw(u32 mode, u32 element_count, const IndexRange* ind
         }
     }
 
-    {
+    if (repeats && !RepeatedDrawStaysInPass(plan)) {
+        repeats = false;
+        descriptors_kept = false;
+        const std::vector<DrawPlan::RangeUse> input_ranges(
+            plan.ranges.begin() + static_cast<std::ptrdiff_t>(descriptor_ranges),
+            plan.ranges.end());
+        plan.Clear();
+        if (!BuildDescriptors(*active, plan, true)) {
+            ++counters.draws_skipped;
+            return false;
+        }
+        for (const DrawPlan::RangeUse& use : input_ranges) {
+            plan.UseRange(use.pool, use.offset, use.size, false, DrawPlan::RangeUse::NO_INFO, false,
+                          false, use.direct_imported);
+        }
+    }
+    if (!repeats) {
         const bool suspended = host->HostSuspendCondition();
         if (pass_open && pass_read_only_depth != plan.read_only_depth) {
             EndPass(BreakCause::LayoutChange);
@@ -4296,9 +4326,15 @@ bool DrawContext::PrepareDraw(u32 mode, u32 element_count, const IndexRange* ind
         cmd.SetScissor(0, std::span{empty.data(), (std::max)(active->viewport_count, 1u)});
         dynamic_dirty |= DIRTY_SCISSOR;
     }
-    if (!PushPlan(*active, plan, VK_PIPELINE_BIND_POINT_GRAPHICS)) {
-        ++counters.draws_skipped;
-        return false;
+    if (repeats) {
+        ++counters.repeated_descriptors;
+        ++counters.elided_descriptors;
+    } else {
+        if (!PushPlan(*active, plan, VK_PIPELINE_BIND_POINT_GRAPHICS)) {
+            ++counters.draws_skipped;
+            return false;
+        }
+        KeepDescriptors(*active, plan, descriptor_ranges);
     }
     const bool elide = !Debug::Get().no_state_elide;
     u32 stale_streams = 0;
