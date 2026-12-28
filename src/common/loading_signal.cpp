@@ -65,6 +65,10 @@ void NoteGpuBusy(u64 busy_ns) noexcept {
     gpu_busy_ns.fetch_add(busy_ns, std::memory_order_relaxed);
 }
 
+u64 GpuBusyNs() noexcept {
+    return gpu_busy_ns.load(std::memory_order_relaxed);
+}
+
 bool Active() noexcept {
     return active.load(std::memory_order_relaxed);
 }

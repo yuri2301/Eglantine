@@ -17,6 +17,7 @@ namespace Vulkan::Nvn {
 void UniformSnapshotView::Reset(VC::UniformSnapshot* snapshot_, u64 seq_) {
     snapshot = snapshot_ != nullptr && !snapshot_->ranges.empty() ? snapshot_ : nullptr;
     seq = snapshot != nullptr ? seq_ : 0;
+    ++epoch;
     const size_t count = snapshot != nullptr ? snapshot->ranges.size() : 0;
     live_ranges = count;
     dropped.assign(count, 0);

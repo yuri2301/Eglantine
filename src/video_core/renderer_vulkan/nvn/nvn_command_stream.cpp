@@ -22,6 +22,10 @@
 
 namespace Vulkan::Nvn {
 
+void RaiseReplayPriority() {
+    Common::SetCurrentThreadPriority(Common::ThreadPriority::VeryHigh);
+}
+
 namespace {
 
 using DispatchTable = vk::DeviceDispatch;
@@ -141,6 +145,7 @@ private:
 
     void Run() {
         Common::SetCurrentThreadName("NvnEncode");
+        RaiseReplayPriority();
         constexpr std::chrono::microseconds spin{100};
         for (u64 n = 0; published.WaitFor(n + 1, spin) == Counter::WaitResult::Reached; ++n) {
             chunks[n % CHUNKS].Execute();

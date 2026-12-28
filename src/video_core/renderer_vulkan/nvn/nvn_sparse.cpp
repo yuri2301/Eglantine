@@ -592,14 +592,9 @@ bool SparseBacking::Attach(Context::Impl& impl, const Storage& s, const char*& r
                 local += heap.size;
             }
         }
-        if (impl.mario_kart_world) {
-            const u64 budget = impl.device.GetDeviceMemoryBudget();
-            if (budget != 0) {
-                local = (std::min)(local, budget);
-            }
-        }
         const u64 device_budget = impl.options.sparse_device_budget_bytes.value_or(
-            (std::clamp)(local / 5 * 2, u64{1} << 30, u64{12} << 30));
+            MemoryPolicy::SparsePages(local, impl.device.GetDeviceMemoryBudget(),
+                                      impl.LimitedVram()));
         impl.sparse_pages = std::make_shared<SparsePagePool>(*impl.allocator, device_budget);
     }
     pool_ = impl.sparse_pages;

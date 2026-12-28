@@ -975,6 +975,7 @@ bool Bridge::Handle(Core::System& system, Kernel::KThread* thread, Core::ArmInte
         ctx.pc = ctx.lr;
         cpu.SetContext(ctx);
         thread->GetContext() = ctx;
+        thread->RequestSuspend(system.Kernel(), Kernel::SuspendType::System);
         return true;
     }
     auto* process = thread->GetOwnerProcess();

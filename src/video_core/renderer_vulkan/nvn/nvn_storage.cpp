@@ -708,7 +708,20 @@ void Context::Impl::ChooseSmartStandin(Storage& s) {
                                  smart_bc));
 }
 
+void Context::Impl::DropStandinImage(Storage& s, u64 seq) {
+    auto old_image = std::make_shared<vk::Image>(std::move(s.image));
+    auto old_views = std::make_shared<std::vector<vk::ImageView>>(
+        draw_resources ? draw_resources->TakeStorageViews(s) : std::vector<vk::ImageView>{});
+    retired.push_back({seq, [old_image, old_views]() mutable {
+                           old_views->clear();
+                           *old_image = vk::Image{};
+                       }});
+    s.image = vk::Image{};
+    UnaccountImage(s);
+}
+
 void Context::Impl::SetStandin(Storage& s, AstcStandin standin) {
+    s.standin_upgraded = false;
     s.host = ToBcStandin(s.host, standin);
     const u32 block_bytes = BcStandinBlockBytes(s.host);
     u64 bytes = 0;
@@ -1031,20 +1044,29 @@ bool Context::Impl::EnsureImage(Storage& s) {
         }
         ++s.image_gen;
     } catch (const vk::Exception& exception) {
-        if (limited_amd_vram && exception.GetResult() == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
-            s.retry_image_present = stats.presents.load(std::memory_order_relaxed) + 1;
+        const bool retry =
+            LimitedVram() && exception.GetResult() == VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        const bool first_failure = s.image_retries == 0;
+        if (retry) {
+            s.retry_image_present = stats.presents.load(std::memory_order_relaxed) +
+                                    MemoryPolicy::RetryDelay(s.image_retries);
+            ++s.image_retries;
             ClearRecycledImages();
             trim_next_present = 0;
         } else {
             s.image_failed = true;
         }
         NoteBindlessStorageChanged(s);
-        stats.textures_failed.fetch_add(1, std::memory_order_relaxed);
-        LOG_ERROR(Render_Vulkan, "[nvn] texture storage ({}x{}x{}, {} levels, format {:#x}) image failed: {}",
-                  s.extent.width, s.extent.height, s.extent.depth, s.levels, s.desc.format,
-                  exception.what());
+        if (first_failure) {
+            stats.textures_failed.fetch_add(1, std::memory_order_relaxed);
+            LOG_ERROR(Render_Vulkan, "[nvn] texture storage ({}x{}x{}, {} levels, format {:#x}) image failed: {}",
+                      s.extent.width, s.extent.height, s.extent.depth, s.levels, s.desc.format,
+                      exception.what());
+        }
         return false;
     }
+    s.retry_image_present = 0;
+    s.image_retries = 0;
     create_stall.reset();
     s.current_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     NoteBindlessLayoutDirty(s);
@@ -2211,8 +2233,7 @@ void Context::Impl::TrimStorageCache(bool at_present, u64 retire_seq) {
         const u64 slack = presents >= trim_slack_credit_resume_present
                               ? snapshot.replay_allocator_slack
                               : 0;
-        const u64 reserve = limited_amd_vram ? (std::min)(snapshot.budget / 12, u64{512} << 20) : 0;
-        return MeasureStoragePressure(snapshot.budget - reserve, snapshot.occupied, slack);
+        return MemoryPolicy::Pressure(snapshot.budget, snapshot.occupied, slack, LimitedVram());
     };
     if (trim_legacy) {
         if (at_present || !over_budget ||
@@ -2245,8 +2266,10 @@ void Context::Impl::TrimStorageCache(bool at_present, u64 retire_seq) {
         bool hard_pressure_due = false;
         if (presents >= trim_hard_next_present) {
             memory = device.GetDeviceMemoryPressure(vma);
-            spill_return_credit =
-                limited_amd_vram ? 0 : SpillReturnCredit(memory->budget, memory->occupied);
+            UpdateMemoryPolicy(*memory);
+            spill_return_credit = SpillReturnCredit(
+                memory->budget - MemoryPolicy::Reserve(memory->budget, LimitedVram()),
+                memory->occupied);
             if (memory->occupied > stats.device_peak_bytes.load(std::memory_order_relaxed)) {
                 stats.device_peak_bytes.store(memory->occupied, std::memory_order_relaxed);
             }

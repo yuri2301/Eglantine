@@ -720,6 +720,9 @@ void Runtime::ResetForNewProcess() {
 }
 
 void Runtime::WakeWaiters(u64 completed) {
+    if (wake_hook) {
+        wake_hook();
+    }
     if (kernel == nullptr || waiter_count.load(std::memory_order_seq_cst) == 0) {
         return;
     }

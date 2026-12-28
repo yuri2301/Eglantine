@@ -16,7 +16,7 @@
   `nvn_condition_prefetch.h`, `nvn_line_guard.*`, `nvn_counter*`
 - Present and scaling: `src/core/hle/nvn/present_pacing.h`,
   `src/video_core/renderer_vulkan/nvn/nvn_screenshot.*`,
-  `nvn_present_chain.*`, `nvn_rescale.*`, `nvn_upscale.cpp`, `nvn_fsr3_gpu.*`,
+  `nvn_present_chain.*`, `nvn_rescale.*`, `nvn_depth_resample.*`, `nvn_upscale.cpp`, `nvn_fsr3_gpu.*`,
   `nvn_game_dlss.*`, `nvn_camera_motion.*`, `nvn_viewport.h`,
   `nvn_draw_probe.cpp`
 - Debug, profile and discovery: `nvn_debug.*`, `nvn_debug_capture.*`,
@@ -81,6 +81,8 @@ feature. Pure state/planning/layout tests run on CPU.
 - `src/tests/nvn/screenshot.cpp`: `[nvn][screenshot]` and `[nvn]` present
   rectangle and layout, resize/DPI/window fit, crop sampling, linear blit,
   pixel conversion, HDR tone mapping, readback failure and renderer claim.
+- `src/tests/nvn/depth_resample.cpp`: `[nvn][rescale][gpu]` depth resampling along the slope.
+- `src/tests/nvn/image_set_memo.cpp`: `[nvn]` reuse of the last texture sets.
 - `src/tests/nvn/rescale.cpp`: `[nvn][rescale]` and `[nvn]`, `[dlaa]`,
   nominal-scale tags; eligibility, pass scaling, copies, twin storage, shader
   words and recompiler behavior, plus CPU checks of `Fsr3Gpu` pyramid levels,

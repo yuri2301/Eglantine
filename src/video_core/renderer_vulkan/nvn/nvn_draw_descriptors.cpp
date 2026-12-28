@@ -769,13 +769,14 @@ void WriteStorageTable(u32 stage, const StageBindings& bindings, u8* out) {
 
 void FillDriverBank(u32 stage, const StageBindings& bindings, std::span<const u8> push_constants,
                     const std::array<u32, 3>& mesh_dims, u32 mesh_first, u32 texture_pool_base,
-                    u32 sampler_pool_base, u8* out) {
+                    u32 sampler_pool_base, u32 alpha_reference, u8* out) {
     std::memset(out, 0, DRIVER_BANK_SIZE);
     WriteStorageTable(stage, bindings, out);
     std::memcpy(out + 0x10, push_constants.data(),
                 (std::min<size_t>)(push_constants.size(), 0x100));
     const float largest_point_size = 2047.0f;
     std::memcpy(out + 0x610, &largest_point_size, sizeof(largest_point_size));
+    std::memcpy(out + VC::DriverAlphaReferenceOffset, &alpha_reference, sizeof(alpha_reference));
     std::memcpy(out + VC::DriverMeshDimsOffset, mesh_dims.data(), sizeof(mesh_dims));
     std::memcpy(out + VC::DriverMeshFirstOffset, &mesh_first, sizeof(mesh_first));
     std::memcpy(out + Shader::BINDLESS_DRIVER_TEXTURE_BASE, &texture_pool_base,
@@ -821,7 +822,7 @@ void DrawContext::NoteFallback(bool graphics, DescReason reason, const std::stri
     }
     const u32 bind = graphics ? 0 : 1;
     const u32 index = static_cast<u32>(reason);
-    counters.fallbacks[bind][index].fetch_add(1, std::memory_order_relaxed);
+    ++counters.fallbacks[bind][index];
     const u32 bit = 1u << index;
     if ((fallback_logged[bind] & bit) == 0) {
         fallback_logged[bind] |= bit;
@@ -985,6 +986,9 @@ std::shared_ptr<Texture> DrawContext::ScaledTextureFor(Texture& texture, bool gr
         (graphics && !targets_scaled)) {
         return nullptr;
     }
+    if (!graphics && s.host.depth && impl.ResamplesDepth(s)) {
+        return nullptr;
+    }
     Storage& twin_storage = *s.scaled;
     if (twin_storage.image_failed) {
         return nullptr;
@@ -997,6 +1001,74 @@ std::shared_ptr<Texture> DrawContext::ScaledTextureFor(Texture& texture, bool gr
     }
     static_cast<void>(is_image);
     return use_twin ? impl.ScaledTextureOf(texture) : nullptr;
+}
+
+ImageSetStamp DrawContext::CurrentImageSetStamp() const {
+    return {submission != nullptr ? submission->seq : ~u64{0}, impl.texture_change_epoch,
+            resources.samplers_epoch};
+}
+
+bool DrawContext::ReadImageSet(const VC::DescriptorLayout& layout) {
+    image_words.clear();
+    UniformBlock block;
+    const auto handle_word = [&](u32 stage, const VC::HandleRef& ref,
+                                 VC::HandleWordKind kind) -> std::optional<u32> {
+        if (ref.source != VC::HandleSource::UniformBuffer) {
+            return ReadHandleWord(stage, ref, kind);
+        }
+        const std::optional<u32> value = ReadBlockWord(block, stage, ref);
+        if (!value) {
+            return std::nullopt;
+        }
+        return static_cast<u32>(
+            VC::RebaseHandleWord(*value, kind, texture_pool_base, sampler_pool_base));
+    };
+    for (const VC::DescriptorBinding& binding : layout.bindings) {
+        if (binding.kind == VC::DescriptorKind::StorageImage) {
+            return false;
+        }
+        if (binding.kind != VC::DescriptorKind::CombinedImageSampler) {
+            continue;
+        }
+        if (image_words.size() + binding.count > ImageSetMemo::MAX_IMAGES) {
+            return false;
+        }
+        const u32 stage = static_cast<u32>(binding.stage);
+        const bool word_pair = IsUniformHandlePair(binding.texture, binding.sampler);
+        const u32 shape = ImageSetWord::ShapeOf(static_cast<u32>(binding.type), binding.count,
+                                                binding.is_integer, word_pair);
+        for (u32 i = 0; i < binding.count; ++i) {
+            const VC::HandleRef texture_ref = VC::HandleElement(binding.texture, i);
+            const VC::HandleRef sampler_ref = VC::HandleElement(binding.sampler, i);
+            ImageSetWord& word = image_words.emplace_back();
+            word.shape = shape;
+            if (word_pair) {
+                const std::optional<u32> a = ReadBlockWord(block, stage, texture_ref);
+                const std::optional<u32> b = ReadBlockWord(block, stage, sampler_ref);
+                word.texture = a || b ? static_cast<u32>(VC::RebaseHandleWord(
+                                            a.value_or(0) | b.value_or(0),
+                                            VC::HandleWordKind::Texture, texture_pool_base,
+                                            sampler_pool_base))
+                                      : 0;
+                continue;
+            }
+            word.texture =
+                texture_ref.source == VC::HandleSource::Combined && stage < BIND_STAGES &&
+                        texture_ref.slot < stages[stage].combined.size()
+                    ? static_cast<u32>(stages[stage].combined[texture_ref.slot])
+                : texture_ref.source == VC::HandleSource::UniformBuffer
+                    ? handle_word(stage, texture_ref, VC::HandleWordKind::Texture).value_or(0)
+                    : ReadBindingHandleWord(layout, binding, texture_ref,
+                                            VC::HandleWordKind::Texture, i)
+                          .value_or(0);
+            if (sampler_ref.source != VC::HandleSource::None) {
+                word.sampler =
+                    handle_word(stage, sampler_ref, VC::HandleWordKind::SeparateSampler)
+                        .value_or(0);
+            }
+        }
+    }
+    return !image_words.empty();
 }
 
 bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool graphics) {
@@ -1199,7 +1271,15 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                     size = boundary - binding.address;
                 }
             }
-            resolved = ResolveBuffer(binding.address, size, write, ref, ShadowPolicy::Defer);
+            resolved = can_reuse_buffers && slot_cache != nullptr &&
+                       backing_matches(*slot_cache) &&
+                       RebaseInPool(slot_cache->ref, binding.address, size, ref) &&
+                       binding.address < impl.NextPoolAddress(*ref.pool, slot_cache->pool_gen);
+            if (resolved) {
+                impl.NoteUse(*ref.pool, current_seq);
+            } else {
+                resolved = ResolveBuffer(binding.address, size, write, ref, ShadowPolicy::Defer);
+            }
             if (resolved && slot_cache != nullptr && !unsized && ref.pool != nullptr &&
                 (!imported_only || ref.pool->backing == Pool::Backing::Imported) &&
                 !ref.pool->pending.load(std::memory_order_acquire) && !ref.pool->upload_pending) {
@@ -1345,21 +1425,34 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
     };
 
     const bool reuse_bindings = can_reuse_buffers && cs_mode == CostSplit::Mode::Count;
-    const auto reuse_uniform = [&](const BufferBinding& range, const CachedBuffer& cached) {
+    const auto reuse_uniform = [&](const BufferBinding& range, CachedBuffer& cached) {
         const u64 size = (std::min)(range.size, MAX_UNIFORM_RANGE);
         const BufferRef& ref = cached.ref;
         const bool exact = cached.address == range.address && cached.binding_size == range.size &&
                            ref.range == size;
         const auto info = usnap.Active() ? usnap.Uploaded(cached.snapshot_index, range.address, size)
                                          : VkDescriptorBufferInfo{};
-        if ((!exact && !info.buffer) || !backing_matches(cached)) {
+        if (!backing_matches(cached)) {
             return false;
         }
         if (!info.buffer) {
-            if (ref.pool->backing != Pool::Backing::Imported || ref.offset % 256 != 0 ||
-                usnap.Find(range.address, size) != UniformSnapshotView::npos) {
+            BufferRef moved;
+            if (!exact && !RebaseSlot(cached, range.address, size, moved)) {
                 return false;
             }
+            const bool known_miss = exact && cached.snapshot_miss == usnap.Epoch();
+            if (ref.pool->backing != Pool::Backing::Imported ||
+                (exact ? ref.offset : moved.offset) % 256 != 0 ||
+                (!known_miss && usnap.Find(range.address, size) != UniformSnapshotView::npos)) {
+                return false;
+            }
+            if (!exact) {
+                cached.ref = moved;
+                cached.address = range.address;
+                cached.binding_size = range.size;
+                cached.snapshot_index = UniformSnapshotView::npos;
+            }
+            cached.snapshot_miss = usnap.Epoch();
             impl.NoteUse(*ref.pool, plan.flight->seq);
             plan.shadow_candidates |= impl.ubo_mirror;
             plan.UseRange(ref.pool, ref.pool_offset, size, false,
@@ -1370,8 +1463,10 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
         u64 offset = ref.pool_offset;
         if (!exact) {
             Pool* pool = nullptr;
-            if (!impl.ResolveBuffer(range.address, info.range, pool, offset) ||
-                pool != cached.ref.pool) {
+            if (BufferRef moved; RebaseSlot(cached, range.address, info.range, moved)) {
+                offset = moved.pool_offset;
+            } else if (!impl.ResolveBuffer(range.address, info.range, pool, offset) ||
+                       pool != cached.ref.pool) {
                 return false;
             }
         }
@@ -1391,6 +1486,34 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
     const bool rescaling = impl.RescaleFactor().Active();
     u32 texture_index = 0;
     u32 image_index = 0;
+    const bool images_read =
+        graphics && pass_open && !rescaling && !diag_bindings && plan.images.empty() &&
+        plan.bindings.empty() && !Debug::Tracing() && ReadImageSet(layout);
+    const auto texture_at = [&](u32 id) -> const std::shared_ptr<Texture>& {
+        return TextureOfId(id);
+    };
+    const auto sampler_at = [&](u32 id) { return SamplerSerialOfId(id); };
+    u64 image_set_hash = 0;
+    const ImageSetMemo::Set* image_set = nullptr;
+    if (images_read) {
+        image_set_hash = ImageSetMemo::HashOf(image_words);
+        image_set = image_sets.Find(image_words, image_set_hash, CurrentImageSetStamp(), texture_at,
+                                    sampler_at,
+                                    [&](const Storage* storage) { return IsBoundTarget(storage); });
+        if (image_set != nullptr) {
+            ImageSetMemo::Serve(*image_set, plan, scratch_images);
+            for (const DrawPlan::ImageBinding& binding : plan.bindings) {
+                impl.NoteUse(*binding.texture, plan.flight->seq);
+            }
+            if (image_set->tracked_images) {
+                counters.sampled_in_general += ImageSetMemo::SampledInGeneral(*image_set);
+            }
+            ++counters.image_set_hits;
+        } else {
+            ++counters.image_set_misses;
+        }
+    }
+    size_t image_word = 0;
     for (const VC::DescriptorBinding& binding : layout.bindings) {
         const u32 stage = static_cast<u32>(binding.stage);
         const u32 count = binding.count;
@@ -1405,7 +1528,7 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                             u8* const pointer = bank.data();
                             FillDriverBank(STAGE_TASK, stages[STAGE_TASK], PushConstants(false),
                                            mesh_dims, 0, texture_pool_base, sampler_pool_base,
-                                           pointer);
+                                           0, pointer);
                             WriteStorageTable(STAGE_MESH, stages[STAGE_MESH], pointer);
                             std::memcpy(pointer + VC::DriverMeshIndirectOffset,
                                         &mesh_indirect_dimensions, sizeof(mesh_indirect_dimensions));
@@ -1466,18 +1589,20 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                         } else {
                             BankCache& cache = driver_banks[stage];
                             const u64 pool_bases = u64{texture_pool_base} << 32 | sampler_pool_base;
+                            const u32 alpha_reference =
+                                stage == STAGE_FRAGMENT ? fixed.alpha_ref_bits : 0;
                             if (cache.seq != seq || cache.a != storage_gen[stage] ||
                                 cache.b != push_gen[0] || cache.c != raw_generation ||
                                 cache.d != raw_device || cache.e != mesh_draw_gen ||
                                 cache.f != coverage_ring || cache.g != alias_generation ||
-                                cache.h != pool_bases) {
+                                cache.h != pool_bases || cache.i != alpha_reference) {
                                 u8* destination = nullptr;
                                 cache.ref = AllocArena(DRIVER_BANK_SIZE, 256, &destination);
                                 u8* const pointer = bank.data();
                                 ++counters.driver_bank_uploads;
                                 FillDriverBank(stage, stages[stage], PushConstants(false), mesh_dims,
                                                mesh_first, texture_pool_base, sampler_pool_base,
-                                               pointer);
+                                               alpha_reference, pointer);
                                 if (raw_table != nullptr) {
                                     WriteRawGlobalTable(raw_table->device.get(), coverage_ring,
                                                         std::span<u8>{pointer, DRIVER_BANK_SIZE},
@@ -1493,6 +1618,7 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                                 cache.f = coverage_ring;
                                 cache.g = alias_generation;
                                 cache.h = pool_bases;
+                                cache.i = alpha_reference;
                             }
                             ref = {cache.ref.buffer, cache.ref.offset, DRIVER_BANK_SIZE};
                         }
@@ -1606,14 +1732,22 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
         }
         case VC::DescriptorKind::CombinedImageSampler:
         case VC::DescriptorKind::StorageImage: {
+            if (image_set != nullptr) {
+                break;
+            }
             const bool is_image = binding.kind == VC::DescriptorKind::StorageImage;
+            const bool is_table = !is_image && count > 1 && !Debug::Tracing();
             bool binding_scaled = false;
+            u32 empty_entries = 0;
             for (u32 i = 0; i < count; ++i) {
                 const VC::HandleRef texture_ref = VC::HandleElement(binding.texture, i);
                 const VC::HandleRef sampler_ref = VC::HandleElement(binding.sampler, i);
                 const bool word_pair = IsUniformHandlePair(texture_ref, sampler_ref);
+                const ImageSetWord* const known =
+                    images_read ? &image_words[image_word++] : nullptr;
                 const u32 texture_word =
-                    word_pair
+                    known ? known->texture
+                    : word_pair
                         ? ReadUniformHandlePair(stage, texture_ref, sampler_ref,
                                                 is_image ? VC::HandleWordKind::Image
                                                          : VC::HandleWordKind::Texture)
@@ -1627,12 +1761,20 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                                                 i)
                               .value_or(0);
                 const u32 sampler_word =
-                    sampler_ref.source != VC::HandleSource::None && !word_pair
+                    known ? known->sampler
+                    : sampler_ref.source != VC::HandleSource::None && !word_pair
                         ? ReadHandleWord(stage, sampler_ref, VC::HandleWordKind::SeparateSampler)
                               .value_or(0)
                         : 0;
                 const std::shared_ptr<Texture>& game_texture =
                     TextureOfId(VC::TextureIdOf(texture_word));
+                if (is_table && !game_texture) {
+                    ++empty_entries;
+                    scratch_images.push_back({fallback_sampler,
+                                              resources.DummyView(DummyViewType(binding.type)),
+                                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+                    continue;
+                }
                 std::shared_ptr<Texture> twin;
                 if (rescaling && game_texture && game_texture->storage &&
                     !game_texture->storage->image_failed) {
@@ -1954,6 +2096,7 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                 appended.imageView = info.imageView;
                 appended.imageLayout = info.imageLayout;
             }
+            counters.table_entries_empty += empty_entries;
             (void)dummy_2d;
             if (binding_scaled) {
                 if (is_image) {
@@ -2091,14 +2234,18 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
             continue;
         }
     }
+    if (images_read && image_set == nullptr && plan.images_resolved && plan.feedback.empty()) {
+        image_sets.Keep(image_words, image_set_hash, CurrentImageSetStamp(), plan, scratch_images,
+                        texture_at, sampler_at,
+                        [&](const Storage* storage) { return IsBoundTarget(storage); });
+    }
     scratch_template_ok &= !layout.bindings.empty();
     if (scratch_template_ok) {
         scratch_template_ok = pipe.shared_layout->descriptor_scratch.counts ==
                               std::array{scratch_buffers.size(), scratch_images.size(),
                                          scratch_views.size()};
     }
-    if (scratch_template_ok && pipe.push_descriptors && scratch_views.empty() &&
-        !VideoCommon::PathDiff::Enabled()) {
+    if (scratch_template_ok && scratch_views.empty() && !VideoCommon::PathDiff::Enabled()) {
         return true;
     }
 
@@ -2538,7 +2685,7 @@ void DrawContext::PruneFreshFeedback(DrawPlan& plan) {
     });
 }
 
-bool DrawContext::WritesOrderedPassReads(const DrawPlan& plan) const {
+bool DrawContext::WritesOrderedPassReads(const DrawPlan& plan) {
     if (!pass_reads.AnyOrdered()) {
         return false;
     }

@@ -7,6 +7,7 @@
 #include <array>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "common/cityhash.h"
 #include "common/common_types.h"
@@ -72,12 +73,18 @@ class AbsentShapes {
 public:
     enum class Partner { LeftOut, Drawn, Unknown };
 
+    explicit AbsentShapes(bool defer_ = true) : defer{defer_} {}
+
     void Hide(u64 shape, u64 frame) {
         hidden[shape] = frame;
+        last_hidden = (std::max)(last_hidden, frame);
         watched_until = frame + FRAMES_WATCHED;
     }
 
     [[nodiscard]] bool Hides(u64 shape, u64 frame) const {
+        if (last_hidden + 1 < frame) {
+            return false;
+        }
         const auto it = hidden.find(shape);
         return it != hidden.end() && Within(it->second, frame, 1);
     }
@@ -93,6 +100,9 @@ public:
     }
 
     [[nodiscard]] u64 HiddenGroup(u64 shape, const DepthGroups& groups, u64 frame) const {
+        if (last_hidden_group + 1 < frame) {
+            return 0;
+        }
         const auto known = ready.find(shape);
         if (known != ready.end() && Within(known->second, frame, 1)) {
             return 0;
@@ -109,27 +119,36 @@ public:
     void NoteDepthPass(u64 shape, u64 frame, bool left_out, const DepthGroups& groups = {},
                        u64 hidden_group = 0) {
         Prune(frame);
-        depth_passes[shape] = {frame, left_out, groups, hidden_group};
+        if (!defer) {
+            depth_passes[shape] = {frame, left_out, groups, hidden_group};
+            return;
+        }
+        DepthLog& log = depth_logs[frame % depth_logs.size()];
+        if (log.frame != frame) {
+            log.Reset(frame);
+        }
+        log.Add({shape, {frame, left_out, groups, hidden_group}});
     }
 
-    [[nodiscard]] Partner DepthPassOf(u64 shape, u64 frame) const {
-        const auto it = depth_passes.find(shape);
-        if (it == depth_passes.end() || !Within(it->second.frame, frame, 1)) {
+    [[nodiscard]] Partner DepthPassOf(u64 shape, u64 frame) {
+        const DepthPass* const pass = FindDepthPass(shape, frame);
+        if (pass == nullptr) {
             return Partner::Unknown;
         }
-        return it->second.left_out ? Partner::LeftOut : Partner::Drawn;
+        return pass->left_out ? Partner::LeftOut : Partner::Drawn;
     }
 
     void NoteLeftOut(u64 shape, u64 pipeline, u64 frame) {
         Hide(shape, frame);
         missed[pipeline] = frame;
-        const auto pass = depth_passes.find(shape);
-        if (pass == depth_passes.end() || !Within(pass->second.frame, frame, 1)) {
+        predictions.erase(pipeline);
+        const DepthPass* const pass = FindDepthPass(shape, frame);
+        if (pass == nullptr) {
             return;
         }
-        if (pass->second.left_out) {
-            if (pass->second.hidden_group != 0) {
-                hidden_groups[pass->second.hidden_group] = frame;
+        if (pass->left_out) {
+            if (pass->hidden_group != 0) {
+                HideGroup(pass->hidden_group, frame);
             }
             return;
         }
@@ -139,10 +158,19 @@ public:
             run.frame = frame;
         }
         if (run.frames > OPEN_FRAMES) {
-            hidden_groups[pass->second.groups.program] = frame;
+            HideGroup(pass->groups.program, frame);
         } else if (run.frames == OPEN_FRAMES) {
-            hidden_groups[pass->second.groups.mesh] = frame;
+            HideGroup(pass->groups.mesh, frame);
         }
+    }
+
+    [[nodiscard]] bool TrustsPrediction(u64 pipeline, u64 frame) {
+        Prediction& prediction = predictions[pipeline];
+        if (prediction.frame != frame) {
+            prediction.frame = frame;
+            ++prediction.frames;
+        }
+        return prediction.frames <= FRAMES_UNCONFIRMED;
     }
 
     [[nodiscard]] bool MissedLately(u64 pipeline, u64 frame) const {
@@ -161,17 +189,105 @@ private:
         DepthGroups groups;
         u64 hidden_group{};
     };
+    struct DepthLog {
+        static constexpr size_t FIRST_COMPACT = 65536;
+
+        struct Entry {
+            u64 shape{};
+            DepthPass pass;
+        };
+
+        void Reset(u64 frame_) {
+            frame = frame_;
+            entries.clear();
+            if (indexed != 0) {
+                index.clear();
+                indexed = 0;
+            }
+            compact_at = FIRST_COMPACT;
+        }
+
+        void Add(const Entry& entry) {
+            if (entries.size() >= compact_at) {
+                Compact();
+            }
+            entries.push_back(entry);
+        }
+
+        [[nodiscard]] const DepthPass* Find(u64 shape) {
+            Index();
+            const auto it = index.find(shape);
+            return it != index.end() ? &entries[it->second].pass : nullptr;
+        }
+
+        void Index() {
+            for (; indexed < entries.size(); ++indexed) {
+                index[entries[indexed].shape] = indexed;
+            }
+        }
+
+        void Compact() {
+            Index();
+            size_t kept = 0;
+            for (size_t i = 0; i < entries.size(); ++i) {
+                size_t& latest = index[entries[i].shape];
+                if (latest == i) {
+                    latest = kept;
+                    entries[kept++] = entries[i];
+                }
+            }
+            entries.resize(kept);
+            indexed = kept;
+            compact_at = (std::max)(FIRST_COMPACT, kept * 2);
+        }
+
+        u64 frame{};
+        size_t indexed{};
+        size_t compact_at{FIRST_COMPACT};
+        std::vector<Entry> entries;
+        std::unordered_map<u64, size_t> index;
+    };
     struct OpenRun {
         u64 frame{};
         u32 frames{};
     };
 
+    struct Prediction {
+        u64 frame{};
+        u32 frames{};
+    };
+
     static constexpr u32 OPEN_FRAMES = 2;
+    static constexpr u32 FRAMES_UNCONFIRMED = 3;
+    static constexpr u64 FRAMES_PREDICTION_KEPT = 600;
     static constexpr u64 FRAMES_WATCHED = 3;
     static constexpr u64 FRAMES_BETWEEN_PRUNES = 60;
 
     [[nodiscard]] static constexpr bool Within(u64 noted, u64 frame, u64 frames) {
         return frame >= noted && frame - noted <= frames;
+    }
+
+    void HideGroup(u64 group, u64 frame) {
+        hidden_groups[group] = frame;
+        last_hidden_group = (std::max)(last_hidden_group, frame);
+    }
+
+    [[nodiscard]] const DepthPass* FindDepthPass(u64 shape, u64 frame) {
+        if (!defer) {
+            const auto it = depth_passes.find(shape);
+            return it != depth_passes.end() && Within(it->second.frame, frame, 1) ? &it->second
+                                                                                  : nullptr;
+        }
+        for (const u64 noted : {frame, frame - 1}) {
+            DepthLog& log = depth_logs[noted % depth_logs.size()];
+            if (log.frame != noted) {
+                continue;
+            }
+            if (const DepthPass* const pass = log.Find(shape)) {
+                return pass;
+            }
+        }
+        return nullptr;
     }
 
     void Prune(u64 frame) {
@@ -189,6 +305,9 @@ private:
         };
         std::erase_if(depth_passes, old_entry);
         std::erase_if(open_runs, old_entry);
+        std::erase_if(predictions, [&](const auto& entry) {
+            return !Within(entry.second.frame, frame, FRAMES_PREDICTION_KEPT);
+        });
     }
 
     std::unordered_map<u64, u64> hidden;
@@ -196,7 +315,12 @@ private:
     std::unordered_map<u64, u64> ready;
     std::unordered_map<u64, u64> hidden_groups;
     std::unordered_map<u64, OpenRun> open_runs;
+    std::unordered_map<u64, Prediction> predictions;
     std::unordered_map<u64, DepthPass> depth_passes;
+    std::array<DepthLog, 2> depth_logs;
+    bool defer{true};
+    u64 last_hidden{};
+    u64 last_hidden_group{};
     u64 watched_until{};
     u64 pruned{};
 };

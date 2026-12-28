@@ -10,6 +10,10 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include <catch2/catch_test_macros.hpp>
 
 #include "video_core/renderer_vulkan/nvn/nvn_command_stream.h"
@@ -56,6 +60,25 @@ struct Order {
         Check(cmd, deps->pImageMemoryBarriers[0].subresourceRange.layerCount);
     }
 };
+
+#ifdef _WIN32
+TEST_CASE("NVN command encoding runs above normal priority", "[nvn][nvn-encode]") {
+    int priority = THREAD_PRIORITY_NORMAL;
+    const int caller = GetThreadPriority(GetCurrentThread());
+    vk::DeviceDispatch direct{};
+    {
+        CommandStream stream{direct};
+        CommandStream::Defer(
+            [](void* out, void*) {
+                *static_cast<int*>(out) = GetThreadPriority(GetCurrentThread());
+            },
+            &priority, nullptr);
+        CommandStream::Kick();
+    }
+    REQUIRE(priority == THREAD_PRIORITY_HIGHEST);
+    REQUIRE(GetThreadPriority(GetCurrentThread()) == caller);
+}
+#endif
 
 TEST_CASE("NVN command stream packs mixed template sections before returning", "[nvn][nvn-encode]") {
     struct Payload {

@@ -2349,7 +2349,7 @@ void Recorder::Impl::AddBufferSpan(u64 begin, u64 end, u64 serial) {
         const u64 first_chunk = begin >> BUFFER_SPAN_CHUNK_SHIFT;
         const u64 last_chunk = (end - 1) >> BUFFER_SPAN_CHUNK_SHIFT;
         for (u64 chunk = first_chunk; chunk <= last_chunk; ++chunk) {
-            shard.chunks[chunk].emplace(serial, BufferSpan{begin, end, serial});
+            shard.chunks[chunk].push_back(BufferSpan{begin, end, serial});
         }
     }
 }
@@ -2370,9 +2370,12 @@ void Recorder::Impl::RemoveBufferSpan(u64 begin, u64 end, u64 serial) {
             if (it == shard.chunks.end()) {
                 continue;
             }
-            it->second.erase(serial);
-            if (it->second.empty()) {
-                shard.chunks.erase(it);
+            std::vector<BufferSpan>& spans = it->second;
+            const auto span = std::ranges::find(spans.rbegin(), spans.rend(), serial,
+                                                &BufferSpan::serial);
+            if (span != spans.rend()) {
+                *span = spans.back();
+                spans.pop_back();
             }
         }
     }
@@ -2398,8 +2401,8 @@ u32 Recorder::Impl::BufferBytesFrom(u64 address) {
         const std::shared_lock lock{shard.mutex};
         if (const auto it = shard.chunks.find(address >> BUFFER_SPAN_CHUNK_SHIFT);
             it != shard.chunks.end()) {
-            for (const auto& entry : it->second) {
-                consider(entry.second);
+            for (const BufferSpan& span : it->second) {
+                consider(span);
             }
         }
         for (const auto& entry : shard.large) {

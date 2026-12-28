@@ -73,6 +73,8 @@ private:
 
 void NoteGpuBusy(u64 busy_ns) noexcept;
 
+[[nodiscard]] u64 GpuBusyNs() noexcept;
+
 void NoteFrame(u64 total_draws, u64 total_dispatches);
 
 }

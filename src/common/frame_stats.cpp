@@ -4,12 +4,14 @@
 #include "common/frame_stats.h"
 
 #include <algorithm>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <mutex>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <utility>
@@ -18,7 +20,14 @@
 #include <fmt/format.h>
 
 #include "common/background_writer.h"
+#include "common/loading_signal.h"
 #include "common/logging.h"
+#include "common/polyfill_thread.h"
+#include "common/thread.h"
+
+#ifdef _WIN32
+#include "common/windows/gpu_load.h"
+#endif
 
 namespace Common::FrameStats {
 
@@ -166,6 +175,108 @@ namespace {
 
 std::array<IdleClock, GuestCores> g_guest_idle{};
 
+std::array<std::atomic<u32>, static_cast<size_t>(GpuGauge::Count)> g_gpu_gauges{};
+
+struct OverlayGpu {
+    double sum{};
+    double highest{};
+    u32 samples{};
+    std::string source;
+};
+
+std::mutex g_overlay_gpu_mutex;
+OverlayGpu g_overlay_gpu;
+
+void SetGpuGauge(GpuGauge gauge, double value) {
+    g_gpu_gauges[static_cast<size_t>(gauge)].store(static_cast<u32>(value + 0.5),
+                                                   std::memory_order_relaxed);
+}
+
+#ifdef _WIN32
+constexpr std::chrono::seconds GpuSampleInterval{2};
+constexpr u32 GpuSamplesPerLine = 5;
+
+constexpr std::array<const char*, Windows::GPU_ENGINES> GpuEngineNames{"3D", "compute", "copy",
+                                                                       "video"};
+static_assert(static_cast<size_t>(GpuGauge::ClockMhz) == 2 * Windows::GPU_ENGINES);
+
+std::string TakeOverlayGpu() {
+    std::scoped_lock lock{g_overlay_gpu_mutex};
+    const OverlayGpu overlay = std::exchange(g_overlay_gpu, {});
+    return overlay.samples == 0
+               ? "off"
+               : fmt::format("{:.0f}% (highest {:.0f}%, from {})", overlay.sum / overlay.samples,
+                             overlay.highest, overlay.source);
+}
+
+void MonitorGpu(std::stop_token stop) {
+    SetCurrentThreadName("GpuLoadMonitor");
+    SetCurrentThreadPriority(ThreadPriority::Low);
+    Windows::GpuLoadSampler sampler;
+    (void)sampler.Sample();
+    std::mutex mutex;
+    std::condition_variable_any wake;
+    Windows::GpuLoad total{};
+    u32 samples = 0;
+    u64 last_busy = Loading::GpuBusyNs();
+    u64 total_busy = 0;
+    u64 last_present = Detail::g_present_count.load(std::memory_order_relaxed);
+    while (true) {
+        {
+            std::unique_lock lock{mutex};
+            wake.wait_for(lock, stop, GpuSampleInterval, [] { return false; });
+        }
+        if (stop.stop_requested()) {
+            return;
+        }
+        const u64 present = Detail::g_present_count.load(std::memory_order_relaxed);
+        if (std::exchange(last_present, present) == present) {
+            continue;
+        }
+        const u64 busy_total = Loading::GpuBusyNs();
+        const u64 busy = busy_total - std::exchange(last_busy, busy_total);
+        const auto load = sampler.Sample();
+        if (!load) {
+            continue;
+        }
+        total.Add(*load);
+        total_busy += busy;
+        const auto busy_percent = [](u64 busy_ns, u64 elapsed_ns) {
+            return elapsed_ns == 0 ? 0.0
+                                   : std::min(100.0, 100.0 * static_cast<double>(busy_ns) /
+                                                         static_cast<double>(elapsed_ns));
+        };
+        SetGpuGauge(GpuGauge::Busy, busy_percent(busy, load->elapsed_ns));
+        std::string shares;
+        for (size_t i = 0; i < Windows::GPU_ENGINES; ++i) {
+            const auto engine = static_cast<Windows::GpuEngine>(i);
+            SetGpuGauge(static_cast<GpuGauge>(i), load->ProcessPercent(engine));
+            SetGpuGauge(static_cast<GpuGauge>(Windows::GPU_ENGINES + i),
+                        load->OtherPercent(engine));
+            shares += fmt::format("{}{} {:.0f}%+{:.0f}%", i == 0 ? "" : ", ", GpuEngineNames[i],
+                                  total.ProcessPercent(engine), total.OtherPercent(engine));
+        }
+        SetGpuGauge(GpuGauge::ClockMhz, load->clock_mhz);
+        if (++samples == GpuSamplesPerLine) {
+            LOG_INFO(Core,
+                     "[frame] GPU busy {:.0f}% by time stamps, clock {} of {} MHz, overlay {}; "
+                     "engines held as in Task Manager, waiting included "
+                     "(Eglantine+other programs): {}",
+                     busy_percent(total_busy, total.elapsed_ns), load->clock_mhz, load->max_clock_mhz, TakeOverlayGpu(), shares);
+            total = {};
+            total_busy = 0;
+            samples = 0;
+        }
+    }
+}
+
+void StartGpuMonitor() {
+    static std::jthread monitor{MonitorGpu};
+}
+#else
+void StartGpuMonitor() {}
+#endif
+
 u64 SteadyNanoseconds() {
     return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                 std::chrono::steady_clock::now().time_since_epoch())
@@ -294,6 +405,7 @@ void OnPresent(std::chrono::steady_clock::time_point now) {
     const u64 present = NoteGuestPresent(now);
     SampleGuest();
     NoteAlwaysOn(now, present);
+    StartGpuMonitor();
     if (!Detail::g_enabled) {
         return;
     }
@@ -325,6 +437,10 @@ void OnPresent(std::chrono::steady_clock::time_point now) {
                 }
                 header += ",crop_width,crop_height";
                 for (const char* name : CounterNames) {
+                    header += ',';
+                    header += name;
+                }
+                for (const char* name : GpuGaugeNames) {
                     header += ',';
                     header += name;
                 }
@@ -370,6 +486,9 @@ void OnPresent(std::chrono::steady_clock::time_point now) {
         for (size_t i = 0; i < CounterCount; ++i) {
             row += fmt::format(",{}", CounterForCsv(static_cast<Counter>(i), counters[i]));
         }
+        for (const auto& gauge : g_gpu_gauges) {
+            row += fmt::format(",{}", gauge.load(std::memory_order_relaxed));
+        }
         row += '\n';
         state.csv_writer->Append(row);
     }
@@ -378,8 +497,23 @@ void OnPresent(std::chrono::steady_clock::time_point now) {
     }
 }
 
+u32 GpuGaugeValue(GpuGauge gauge) noexcept {
+    return g_gpu_gauges[static_cast<size_t>(gauge)].load(std::memory_order_relaxed);
+}
+
 u64 PresentCount() {
     return Detail::g_present_count.load(std::memory_order_relaxed);
+}
+
+void NoteOverlayGpu(double percent, std::string_view source) {
+    SetGpuGauge(GpuGauge::Overlay, percent);
+    std::scoped_lock lock{g_overlay_gpu_mutex};
+    g_overlay_gpu.sum += percent;
+    ++g_overlay_gpu.samples;
+    if (g_overlay_gpu.source.empty() || percent > g_overlay_gpu.highest) {
+        g_overlay_gpu.highest = percent;
+        g_overlay_gpu.source = source;
+    }
 }
 
 u64 LastPresentNs() noexcept {

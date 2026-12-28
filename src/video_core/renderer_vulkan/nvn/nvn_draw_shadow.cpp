@@ -783,7 +783,7 @@ void DrawContext::OnCpuWrite(Pool& pool, u64 offset, u64 size) {
     MarkShadowCopy();
 }
 
-void DrawContext::FlushShadow(size_t index, std::atomic<u64> DrawCounters::*cause) {
+void DrawContext::FlushShadow(size_t index, ReplayCounter DrawCounters::*cause) {
     const Shadow shadow = shadows[index];
     ++shadow_revision;
     indexed_shadows = 0;
@@ -856,7 +856,7 @@ void DrawContext::EndShadowCopy() {
 }
 
 void DrawContext::WriteBackMirrorEntries(std::span<const Shadow> entries,
-                                         std::atomic<u64> DrawCounters::*cause) {
+                                         ReplayCounter DrawCounters::*cause) {
     if (entries.empty()) {
         return;
     }

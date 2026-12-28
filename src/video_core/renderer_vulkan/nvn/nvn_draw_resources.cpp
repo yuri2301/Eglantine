@@ -441,7 +441,7 @@ void DrawResources::NoteAsyncSkips(u64 present) {
     const u64 absent = counters.shapes_absent.load(std::memory_order_relaxed);
     const u64 open = counters.shapes_left_open.load(std::memory_order_relaxed);
     const u64 depth_passes = counters.depth_passes_left_out.load(std::memory_order_relaxed);
-    counters.frames_with_async_skips.fetch_add(1, std::memory_order_relaxed);
+    ++counters.frames_with_async_skips;
     constexpr u64 MAX_LINES = 6000;
     if (async_skip_lines < MAX_LINES) {
         ++async_skip_lines;
@@ -973,7 +973,7 @@ std::shared_ptr<ShadowChunk> DrawResources::AcquireShadow(u64 min_size) {
         }
     }
     auto chunk = std::make_shared<ShadowChunk>();
-    const u64 granularity = impl.limited_amd_vram && min_size > SHADOW_KEEP_MAX
+    const u64 granularity = impl.LimitedVram() && min_size > SHADOW_KEEP_MAX
                                 ? SHADOW_CHUNK_SIZE
                                 : 256;
     chunk->size = ((std::max)(min_size, SHADOW_CHUNK_SIZE) + granularity - 1) /
@@ -998,7 +998,7 @@ void DrawResources::ReleaseShadows(std::vector<std::shared_ptr<ShadowChunk>>& ch
             free_bytes += existing->size;
         }
         for (auto& chunk : chunks) {
-            const u64 keep_max = impl.limited_amd_vram ? (u64{64} << 20) : SHADOW_KEEP_MAX;
+            const u64 keep_max = impl.LimitedVram() ? (u64{64} << 20) : SHADOW_KEEP_MAX;
             if (chunk->size <= keep_max && free_shadows.size() < MAX_FREE_SHADOWS &&
                 free_bytes + chunk->size <= MAX_FREE_SHADOW_BYTES) {
                 free_bytes += chunk->size;

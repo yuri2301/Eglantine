@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <array>
 #include <chrono>
 #include <string_view>
 #include <thread>
@@ -9,6 +10,10 @@
 
 #include "common/frame_stats.h"
 #include "common/thread_cpu_clock.h"
+
+#ifdef _WIN32
+#include "common/windows/gpu_load.h"
+#endif
 
 using Common::FrameStats::Cause;
 using Common::FrameStats::SlowFrameTracker;
@@ -124,6 +129,66 @@ TEST_CASE("Frame stats: overlapping GPU work counts once", "[common][frame-stats
     CHECK(clock.Add(300, 310) == 10);
     CHECK(clock.Add(400, 390) == 0);
 }
+
+TEST_CASE("Frame stats: GPU work reported out of order still counts", "[common][frame-stats]") {
+    Common::FrameStats::BusyClock clock;
+    CHECK(clock.Add(900, 1'000) == 100);
+    CHECK(clock.Add(100, 400) == 300);
+    CHECK(clock.Add(300, 500) == 100);
+    CHECK(clock.Add(600, 950) == 300);
+    CHECK(clock.Add(500, 600) == 100);
+    CHECK(clock.Add(100, 1'000) == 0);
+    CHECK(clock.Add(50, 1'100) == 150);
+}
+
+TEST_CASE("Frame stats: the GPU busy clock forgets old work without counting it twice",
+          "[common][frame-stats]") {
+    Common::FrameStats::BusyClock clock;
+    constexpr u64 Spans = Common::FrameStats::BusyClock::MaxIntervals + 100;
+    u64 total = 0;
+    for (u64 i = 0; i < Spans; ++i) {
+        total += clock.Add(i * 100, i * 100 + 40);
+    }
+    CHECK(total == Spans * 40);
+    CHECK(clock.Add(0, 40) == 0);
+    CHECK(clock.Add((Spans - 1) * 100, (Spans - 1) * 100 + 40) == 0);
+}
+
+#ifdef _WIN32
+TEST_CASE("Frame stats: GPU use is split between this program and the others",
+          "[common][frame-stats]") {
+    using Common::Windows::BusiestGpuEngines;
+    using Common::Windows::GpuEngine;
+    using Common::Windows::GpuEngineTime;
+    const std::array<GpuEngineTime, 4> before{{{GpuEngine::Graphics, 100, 1'000},
+                                               {GpuEngine::Copy, 0, 0},
+                                               {GpuEngine::Copy, 10, 10},
+                                               {GpuEngine::Video, 50, 50}}};
+    const std::array<GpuEngineTime, 4> after{{{GpuEngine::Graphics, 300, 1'700},
+                                              {GpuEngine::Copy, 0, 400},
+                                              {GpuEngine::Copy, 110, 110},
+                                              {GpuEngine::Video, 40, 40}}};
+    auto load = BusiestGpuEngines(before, after, 1'000);
+    CHECK(load.ProcessPercent(GpuEngine::Graphics) == 20.0);
+    CHECK(load.OtherPercent(GpuEngine::Graphics) == 50.0);
+    CHECK(load.ProcessPercent(GpuEngine::Copy) == 0.0);
+    CHECK(load.OtherPercent(GpuEngine::Copy) == 40.0);
+    CHECK(load.ProcessPercent(GpuEngine::Compute) == 0.0);
+    CHECK(load.OtherPercent(GpuEngine::Video) == 0.0);
+    load.Add(BusiestGpuEngines(after, after, 1'000));
+    CHECK(load.ProcessPercent(GpuEngine::Graphics) == 10.0);
+    CHECK(BusiestGpuEngines(before, after, 0).OtherPercent(GpuEngine::Graphics) == 0.0);
+}
+
+TEST_CASE("Frame stats: the GPU load can be sampled without a renderer",
+          "[common][frame-stats]") {
+    Common::Windows::GpuLoadSampler sampler;
+    CHECK_FALSE(sampler.Sample());
+    if (const auto load = sampler.Sample()) {
+        CHECK(load->ProcessPercent(Common::Windows::GpuEngine::Graphics) <= 100.0);
+    }
+}
+#endif
 
 TEST_CASE("Frame stats: times go to the CSV in microseconds and counts unchanged",
           "[common][frame-stats]") {

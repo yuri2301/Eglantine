@@ -17,6 +17,7 @@
 #include "video_core/nvn/state_layouts.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_disk.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_discovery.h"
+#include "video_core/renderer_vulkan/nvn/nvn_pipeline_state.h"
 
 namespace Vulkan::Nvn::Disk {
 namespace {
@@ -559,9 +560,7 @@ void CanonicalizeState(GraphicsFixedState& s, VertexInputMode mode) {
     s.rasterizer_discard = s.rasterizer_discard != 0 ? 1 : 0;
     s.depth_mode = s.depth_mode != 0 ? 1 : 0;
     s.window_origin = s.window_origin == 1 ? 1 : 0;
-    if (N::ColorState::AlphaFunc(s.color) == N::STATE_ALPHA_FUNC_ALWAYS) {
-        s.alpha_ref_bits = 0;
-    }
+    s.alpha_ref_bits = 0;
 
     s.polygon &= static_cast<u32>(
         Mask(N::PolygonState::OffsetEnables_SHIFT + N::PolygonState::OffsetEnables_WIDTH));

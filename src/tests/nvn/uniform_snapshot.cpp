@@ -594,3 +594,28 @@ TEST_CASE("nvn uniform snapshot: a page forgotten after a GPU write is noted aga
     tracker.Leave(1, 0);
     shared.Reset(mode);
 }
+
+TEST_CASE("nvn uniform snapshot: a missing range stays missing until the next snapshot", "[nvn]") {
+    UniformSnapshot snapshot;
+    snapshot.ranges.push_back({UBO, UBO + 0x100, 0});
+    snapshot.ranges.push_back({UBO + 0x1000, UBO + 0x1100, 0x100});
+    snapshot.bytes.resize(0x200);
+    constexpr size_t npos = Vulkan::Nvn::UniformSnapshotView::npos;
+    Vulkan::Nvn::UniformSnapshotView view;
+    CHECK(view.Epoch() != 0);
+    view.Reset(&snapshot, 1);
+    const u64 epoch = view.Epoch();
+    CHECK(view.Find(UBO + 0x800, 0x100) == npos);
+    CHECK(view.Find(UBO, 0x100) != npos);
+    const std::vector<u8> data(0x2000, u8{7});
+    view.Layer(UBO, data.data(), data.size());
+    CHECK(view.Find(UBO + 0x800, 0x100) == npos);
+    view.Drop(UBO, UBO + 0x100);
+    CHECK(view.Find(UBO, 0x100) == npos);
+    view.DropAll();
+    CHECK(view.Find(UBO + 0x1000, 0x100) == npos);
+    CHECK(view.Epoch() == epoch);
+    view.Reset(&snapshot, 2);
+    CHECK(view.Epoch() != epoch);
+    CHECK(view.Find(UBO, 0x100) != npos);
+}

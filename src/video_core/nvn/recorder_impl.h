@@ -712,7 +712,7 @@ struct Recorder::Impl {
     static constexpr u64 BUFFER_SPAN_LARGE_LIMIT = u64{16} << 20;
     struct alignas(64) BufferSpanShard {
         Common::SlimSharedMutex mutex;
-        std::unordered_map<u64, std::unordered_map<u64, BufferSpan>> chunks;
+        std::unordered_map<u64, std::vector<BufferSpan>> chunks;
         std::unordered_map<u64, BufferSpan> large;
     };
     std::array<BufferSpanShard, 16> buffer_span_shards;

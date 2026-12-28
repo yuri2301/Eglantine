@@ -621,7 +621,6 @@ MainWindow::MainWindow(bool has_broken_vulkan)
 
     freeze_timer.setInterval(1000);
     connect(&freeze_timer, &QTimer::timeout, this, &MainWindow::OnFreezeTick);
-    freeze_timer.start();
 
     if (has_broken_vulkan) {
         UISettings::values.has_broken_vulkan = true;
@@ -3737,6 +3736,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     session_timer.start();
     UpdateSessionTimer();
     status_bar_update_timer.start(500);
+    freeze_timer.start();
     if (Settings::values.fullscreen_on_launch.GetValue()) {
         ui->action_Fullscreen->setChecked(true);
     }
@@ -3785,6 +3785,7 @@ bool MainWindow::OnShutdownBegin() {
         return false;
     }
 
+    freeze_timer.stop();
     HideFullscreen();
 
     AllowOSSleep();
@@ -3950,6 +3951,7 @@ void MainWindow::OnEmulationStopped() {
     }
 
     emulation_running = false;
+    freeze_timer.stop();
     crash_facts = {};
     Common::CrashRecord::Disable();
     freeze_recorded = false;

@@ -4,9 +4,12 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <span>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -22,6 +25,32 @@ inline void AppendBufferInfo(std::vector<VkDescriptorBufferInfo>& infos, VkBuffe
     info.offset = offset;
     info.range = range;
 }
+
+struct ShortPipelineKey {
+    static constexpr size_t FIXED_BYTES = offsetof(GraphicsFixedState, attributes);
+
+    std::array<u64, GRAPHICS_STAGE_COUNT> programs;
+    std::array<u8, FIXED_BYTES> fixed;
+    decltype(GraphicsFixedState::vertex_types) vertex_types;
+    std::array<u8, sizeof(RenderPassKey)> targets;
+
+    [[nodiscard]] static ShortPipelineKey Make(
+        const GraphicsFixedState& state, const std::array<u64, GRAPHICS_STAGE_COUNT>& programs,
+        const RenderPassKey& targets) noexcept {
+        ShortPipelineKey key;
+        std::memset(&key, 0, sizeof(key));
+        key.programs = programs;
+        std::memcpy(key.fixed.data(), &state, FIXED_BYTES);
+        key.vertex_types = state.vertex_types;
+        std::memcpy(key.targets.data(), &targets, sizeof(targets));
+        return key;
+    }
+    [[nodiscard]] bool operator==(const ShortPipelineKey& other) const noexcept {
+        return std::memcmp(this, &other, sizeof(*this)) == 0;
+    }
+};
+static_assert(std::is_trivially_copyable_v<ShortPipelineKey>);
+static_assert(std::has_unique_object_representations_v<RenderPassKey>);
 
 struct DrawPlan {
     struct ImageUse {

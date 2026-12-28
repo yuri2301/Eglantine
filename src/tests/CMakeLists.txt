@@ -25,6 +25,7 @@ add_executable(tests
     core/kernel_finish_termination.cpp
     core/kernel_light_lock.cpp
     core/kernel_object_list.cpp
+    core/vfs_real_read.cpp
     core/vfs_vector.cpp
     video_core/upload_batch.cpp
     video_core/free_frame_queue.cpp
@@ -104,6 +105,7 @@ add_executable(tests
     core/internal_network/socket_proxy.cpp
     core/nup_writer.cpp
     core/ncz_decompressor.cpp
+    core/savedata_path.cpp
     core/savestate_result.cpp
     core/savestate_svci_command.cpp
     core/firmware_manager.cpp
@@ -234,9 +236,11 @@ add_executable(tests
     nvn/lifecycle.cpp
     nvn/line_guard.cpp
     nvn/memory.cpp
+    nvn/memory_policy.cpp
     nvn/nvn_shader_containers.cpp
     nvn/pass_state.cpp
     nvn/pending_write_index.cpp
+    nvn/image_set_memo.cpp
     nvn/input_use.cpp
     nvn/pipeline_cache.cpp
     nvn/pool_mirror.cpp
@@ -246,7 +250,9 @@ add_executable(tests
     nvn/binding_repeats.cpp
     nvn/raw_global.cpp
     nvn/recorder.cpp
+    nvn/standin_upgrade.cpp
     nvn/rescale.cpp
+    nvn/depth_resample.cpp
     nvn/screenshot.cpp
     nvn/sampler_aniso.cpp
     nvn/sdk_device_info.cpp
@@ -269,6 +275,7 @@ add_executable(tests
     nvn/write_back.cpp
     temp_path.cpp
     temp_path.h
+    yuzu/perf_metrics.cpp
 )
 
 create_target_directory_groups(tests)

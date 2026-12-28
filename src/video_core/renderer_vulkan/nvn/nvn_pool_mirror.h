@@ -14,6 +14,10 @@
 #include "video_core/renderer_vulkan/nvn/nvn_line_guard.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
+namespace VideoCommon::Nvn {
+class GuestMemory;
+}
+
 namespace Vulkan::Nvn {
 
 enum class MirrorWriteCoverage { None, Partial, Full };
@@ -136,6 +140,50 @@ private:
     bool may_have_invalid{true};
 };
 
+class MirrorCleanPages {
+public:
+    static constexpr u64 PAGE = MirrorPages::PAGE;
+
+    [[nodiscard]] bool Knows(u64 offset, u64 length, u64 epoch) const noexcept {
+        const u64 word = offset / PAGE / 64;
+        return SingleWord(offset, length) && word < words.size() && words[word].epoch == epoch &&
+               (~words[word].clean & Mask(offset, length)) == 0;
+    }
+
+    void Note(u64 offset, u64 length, u64 epoch) {
+        if (!SingleWord(offset, length)) {
+            return;
+        }
+        const u64 index = offset / PAGE / 64;
+        if (index >= words.size()) {
+            words.resize(index + 1);
+        }
+        Word& word = words[index];
+        if (word.epoch != epoch) {
+            word = {epoch, 0};
+        }
+        word.clean |= Mask(offset, length);
+    }
+
+private:
+    struct Word {
+        u64 epoch{};
+        u64 clean{};
+    };
+
+    [[nodiscard]] static constexpr bool SingleWord(u64 offset, u64 length) noexcept {
+        return length != 0 && offset / PAGE / 64 == (offset + length - 1) / PAGE / 64;
+    }
+
+    [[nodiscard]] static constexpr u64 Mask(u64 offset, u64 length) noexcept {
+        const u64 first = offset / PAGE;
+        const u64 last = (offset + length - 1) / PAGE;
+        return (~u64{0} << (first % 64)) & (~u64{0} >> (63 - last % 64));
+    }
+
+    std::vector<Word> words;
+};
+
 [[nodiscard]] constexpr bool PreferExactMirrorWrites(bool mario_kart_world, bool cpu_cached,
                                                       u64 size) {
     return mario_kart_world && cpu_cached && size <= MirrorLineGuard::MAX_HOT_PAGES * MirrorPages::PAGE;
@@ -203,6 +251,7 @@ struct MirrorPrefetchMask {
 struct PoolMirror {
     vk::Buffer buffer;
     MirrorPages pages;
+    MirrorCleanPages clean;
     u64 track_id{};
     bool storage{true};
     bool written_through{false};
@@ -237,5 +286,10 @@ struct PoolMirror {
     std::shared_ptr<MirrorMonitor> monitor;
     std::shared_ptr<MirrorLineGuard> line_guard;
 };
+
+void CollectMirrorWrites(PoolMirror& mirror, VideoCommon::Nvn::GuestMemory& memory, u64 address,
+                         u64 pool_size, u64 offset, u64 size);
+void TakeWantedMirrorPages(PoolMirror& mirror, VideoCommon::Nvn::GuestMemory* memory, u64 address,
+                           u64 pool_size, std::vector<std::pair<u64, u64>>& runs);
 
 }

@@ -583,6 +583,37 @@ TEST_CASE("A shape without its colour pipeline is left out of the depth pass too
     CHECK_FALSE(shapes.Watches(104));
 }
 
+TEST_CASE("A predicted wait is trusted only while skipped draws confirm it",
+          "[nvn][nvn-absent-shapes]") {
+    using namespace Vulkan::Nvn;
+    constexpr u64 PIPELINE = 9;
+    AbsentShapes shapes;
+    const auto scan = [&](u64 shape, u64 frame) {
+        if (shapes.MissedLately(PIPELINE, frame) || shapes.TrustsPrediction(PIPELINE, frame)) {
+            shapes.Hide(shape, frame);
+        }
+        return shapes.Hides(shape, frame);
+    };
+
+    SECTION("never ready, with a new shape in every frame") {
+        for (u64 frame = 100; frame < 103; ++frame) {
+            CHECK(scan(1000 + frame, frame));
+            CHECK(scan(2000 + frame, frame));
+        }
+        for (u64 frame = 103; frame < 140; ++frame) {
+            CHECK_FALSE(scan(1000 + frame, frame));
+        }
+        CHECK_FALSE(shapes.Watches(140));
+        CHECK(shapes.TrustsPrediction(PIPELINE + 1, 140));
+    }
+    SECTION("skipped colour draws keep the depth pass out") {
+        for (u64 frame = 100; frame < 140; ++frame) {
+            CHECK(scan(1000 + frame, frame));
+            shapes.NoteLeftOut(1000 + frame, PIPELINE, frame);
+        }
+    }
+}
+
 TEST_CASE("A shape whose arguments move every frame is hidden by the scan of its own frame",
           "[nvn][nvn-absent-shapes]") {
     using namespace Vulkan::Nvn;
@@ -644,6 +675,82 @@ TEST_CASE("A shape that stays uncoloured is left out by its depth program",
             REQUIRE(replay(frame, 0x1000 * frame) == LeftOut);
         }
     }
+}
+
+TEST_CASE("Logged depth draws give the same answers as depth draws indexed at once",
+          "[nvn][nvn-absent-shapes]") {
+    using namespace Vulkan::Nvn;
+    std::mt19937_64 random{11};
+    AbsentShapes logged{true};
+    AbsentShapes indexed{false};
+    u32 left_out = 0;
+    u32 grouped = 0;
+    for (u64 frame = 1; frame < 1500; ++frame) {
+        const bool missing = frame % 100 < 20;
+        for (u32 draw = 0; draw < 40; ++draw) {
+            const u64 shape = 1 + random() % 60;
+            const DepthGroups groups{1000 + shape % 7, 2000 + shape % 3};
+            const u64 group = indexed.HiddenGroup(shape, groups, frame);
+            REQUIRE(logged.HiddenGroup(shape, groups, frame) == group);
+            const bool hides = indexed.Hides(shape, frame);
+            REQUIRE(logged.Hides(shape, frame) == hides);
+            grouped += group != 0 ? 1 : 0;
+            left_out += hides ? 1 : 0;
+            logged.NoteDepthPass(shape, frame, hides || group != 0, groups, group);
+            indexed.NoteDepthPass(shape, frame, hides || group != 0, groups, group);
+            if (!missing) {
+                continue;
+            }
+            const u64 asked = 1 + random() % 70;
+            REQUIRE(logged.DepthPassOf(asked, frame) == indexed.DepthPassOf(asked, frame));
+            if (random() % 4 == 0) {
+                logged.NoteLeftOut(asked, 1 + asked % 5, frame);
+                indexed.NoteLeftOut(asked, 1 + asked % 5, frame);
+            }
+        }
+    }
+    CHECK(left_out > 100);
+    CHECK(grouped > 100);
+}
+
+TEST_CASE("A frame with very many depth draws keeps the latest of each shape",
+          "[nvn][nvn-absent-shapes]") {
+    using namespace Vulkan::Nvn;
+    using enum AbsentShapes::Partner;
+    AbsentShapes shapes;
+    for (u32 i = 0; i < 400000; ++i) {
+        shapes.NoteDepthPass(1 + i % 90000, 50, i < 180000);
+    }
+    CHECK(shapes.DepthPassOf(1, 50) == Drawn);
+    CHECK(shapes.DepthPassOf(90000, 51) == Drawn);
+    CHECK(shapes.DepthPassOf(90001, 50) == Unknown);
+    shapes.NoteDepthPass(1, 50, true);
+    CHECK(shapes.DepthPassOf(1, 50) == LeftOut);
+    shapes.NoteDepthPass(1, 51, false);
+    CHECK(shapes.DepthPassOf(1, 51) == Drawn);
+    CHECK(shapes.DepthPassOf(2, 52) == Unknown);
+}
+
+TEST_CASE("An upper bound of the draws never rules out a scene start that the count allows",
+          "[nvn][nvn-absent-shapes]") {
+    using namespace Vulkan::Nvn;
+    std::mt19937 random{3};
+    SceneStart scene;
+    u32 ruled_out = 0;
+    for (u64 frame = 1; frame < 3000; ++frame) {
+        const u32 draws = frame % 500 < 60 ? random() % 50 : 200 + random() % 400;
+        const u32 bound = draws + random() % 500;
+        if (!scene.MayHold(bound, frame)) {
+            ++ruled_out;
+            REQUIRE_FALSE(scene.MayHold(draws, frame));
+        }
+        scene.NoteDraws(draws, frame);
+    }
+    CHECK(ruled_out > 1000);
+    for (u64 frame = 3000; frame < 3040; ++frame) {
+        scene.NoteDraws(5, frame);
+    }
+    CHECK(scene.MayHold(900, 3040));
 }
 
 TEST_CASE("A scene start is held while it brings batches of missing pipelines",
@@ -2587,12 +2694,111 @@ TEST_CASE("NVN geometry stages are rejected before the driver sees them when it 
     }
     SECTION("not allowed") {
         VideoCommon::SetNativeGeometryAllowed(false);
+        CHECK(cache.WouldWait(request));
         CHECK(cache.GetGraphics(request) == nullptr);
+        CHECK_FALSE(cache.WouldWait(request));
         CHECK(cache.Stats().rejected_shaders == 1);
         CHECK(cache.Stats().graphics_pipelines == 0);
         request.stages[2] = {};
         CHECK(cache.GetGraphics(request) != nullptr);
     }
+}
+
+TEST_CASE("NVN pass-through geometry builds on a device without the pass-through extension",
+          "[nvn][geometry]") {
+    const char* const previous = std::getenv("EDEN_NX2_NV_GEOMETRY_PASSTHROUGH");
+    const std::string saved = previous != nullptr ? previous : "";
+    const auto set = [](const char* value) {
+#ifdef _WIN32
+        _putenv_s("EDEN_NX2_NV_GEOMETRY_PASSTHROUGH", value);
+#else
+        setenv("EDEN_NX2_NV_GEOMETRY_PASSTHROUGH", value, 1);
+#endif
+    };
+    set("0");
+    const auto vulkan = MakeHeadlessVulkan();
+    set(saved.c_str());
+    if (!vulkan || !vulkan->device->SupportsExperimentalGeometry()) {
+        SKIP("no Vulkan device that may use geometry stages");
+    }
+    REQUIRE_FALSE(vulkan->device->IsNvGeometryShaderPassthroughSupported());
+    const bool allowed = VideoCommon::NativeGeometryAllowed();
+    VideoCommon::SetNativeGeometryAllowed(true);
+    SCOPE_EXIT {
+        VideoCommon::SetNativeGeometryAllowed(allowed);
+    };
+    PipelineCacheOptions options;
+    SECTION("monolithic") {}
+    SECTION("pipeline library") {
+        options.graphics_pipeline_library = true;
+    }
+    PipelineCache cache{*vulkan->device, options};
+    const auto vertex = MakeAddProgram(0, 11);
+    const auto fragment = MakeAddProgram(1, 22);
+    auto geometry = MakeTestProgram(2, EXIT_INSTRUCTION);
+    PutWord(geometry.code, 0, (4u << 10) | (1u << 24));
+    PutWord(geometry.code, 8, 1u << 24);
+    PutWord(geometry.code, 12, 7u << 24);
+    PutWord(geometry.code, 16, 3);
+    geometry.hash = HashProgramStage(geometry.control, geometry.code);
+    auto request = MakeGraphicsRequest(vertex, fragment, nullptr);
+    request.stages[2] = geometry.View();
+    const auto pipeline = cache.GetGraphics(request);
+    REQUIRE(pipeline);
+    CHECK(pipeline->stages[2].present);
+    CHECK(cache.Stats().rejected_shaders == 0);
+}
+
+TEST_CASE("NVN stored geometry programs build on this device", "[.geometry-files]") {
+    const char* const dir = std::getenv("EDEN_NVN_GEOMETRY_PROGRAM_DIR");
+    if (dir == nullptr) {
+        SKIP("EDEN_NVN_GEOMETRY_PROGRAM_DIR is not set");
+    }
+    const auto vulkan = MakeHeadlessVulkan();
+    if (!vulkan || !vulkan->device->SupportsExperimentalGeometry()) {
+        SKIP("no Vulkan device that may use geometry stages");
+    }
+    const auto read = [](const std::filesystem::path& path) {
+        std::ifstream file{path, std::ios::binary};
+        return std::vector<u8>{std::istreambuf_iterator<char>{file}, {}};
+    };
+    std::array<std::vector<TestProgram>, 3> programs;
+    for (const auto& entry : std::filesystem::directory_iterator{dir}) {
+        if (entry.path().extension() != ".ctl") {
+            continue;
+        }
+        TestProgram program;
+        program.control = read(entry.path());
+        program.code = read(std::filesystem::path{entry.path()}.replace_extension(".code"));
+        REQUIRE(program.control.size() > 0x56);
+        const u32 stage = program.control[0x56];
+        REQUIRE(stage < programs.size());
+        program.hash = HashProgramStage(program.control, program.code);
+        programs[stage].push_back(std::move(program));
+    }
+    const bool allowed = VideoCommon::NativeGeometryAllowed();
+    VideoCommon::SetNativeGeometryAllowed(true);
+    SCOPE_EXIT {
+        VideoCommon::SetNativeGeometryAllowed(allowed);
+    };
+    PipelineCacheOptions options;
+    options.graphics_pipeline_library = GENERATE(false, true);
+    PipelineCache cache{*vulkan->device, options};
+    size_t built = 0;
+    for (const auto& geometry : programs[2]) {
+        for (const auto& vertex : programs[0]) {
+            for (const auto& fragment : programs[1]) {
+                auto request = MakeGraphicsRequest(vertex, fragment, nullptr);
+                request.stages[2] = geometry.View();
+                const auto pipeline = cache.GetGraphics(request);
+                CHECK(pipeline);
+                built += pipeline && pipeline->stages[2].present ? 1 : 0;
+            }
+        }
+    }
+    CHECK(built == programs[0].size() * programs[1].size() * programs[2].size());
+    CHECK(built > 0);
+    CHECK(cache.Stats().rejected_shaders == 0);
 }
 
 TEST_CASE("Compute shader cache separates identical code with different bank layouts",
@@ -3597,7 +3803,7 @@ TEST_CASE("TranslationState holds the state the translation reads and nothing el
         alpha.color = VC::ColorState::WithAlphaFunc(base.color, 2);
         GraphicsFixedState alpha_ref = alpha;
         alpha_ref.alpha_ref_bits = std::bit_cast<u32>(0.5f);
-        REQUIRE(TranslationBytes(alpha, targets) != TranslationBytes(alpha_ref, targets));
+        REQUIRE(TranslationBytes(alpha, targets) == TranslationBytes(alpha_ref, targets));
         RenderPassKey integer = targets;
         integer.color[0] = VK_FORMAT_R32_UINT;
         REQUIRE(TranslationBytes(base, integer) != reference);
@@ -4577,6 +4783,25 @@ TEST_CASE("GPL: loading the disk cache respects driver cache and optimization po
         REQUIRE(stats.compiled_at_runtime == 0);
         REQUIRE(stats.gpl_fast_links == 0);
     }
+    SECTION("a scan that cannot read the texture handle expects no wait for a loaded pipeline") {
+        class PartialOracle final : public TextureOracle {
+        public:
+            [[nodiscard]] TextureInfo Query(u32, const VC::NvnHandleRecord&) const override {
+                throw Vulkan::Nvn::UncapturedTextureQuery{};
+            }
+        } partial;
+        PipelineCache warm{*vulkan->device, options};
+        warm.Flush();
+        REQUIRE(warm.Stats().loaded == 1);
+        REQUIRE(warm.Stats().gpl_shader_sets_warmed == 0);
+        CHECK_FALSE(warm.WouldWait(MakeGraphicsRequest(vertex, fragment, &partial)));
+        CHECK_FALSE(warm.WouldWait(request));
+        const TestProgram unseen = MakeAddProgram(0, 14);
+        CHECK(warm.WouldWait(MakeGraphicsRequest(unseen, fragment, &partial)));
+        bool not_ready = true;
+        REQUIRE(warm.GetGraphics(request, &not_ready) != nullptr);
+        CHECK_FALSE(not_ready);
+    }
     SECTION("a cold driver links the saved parts and optimizes only on repeated use") {
         options.driver_cache_file = false;
         options.gpl_optimize_after_presents = 2;
@@ -5486,6 +5711,83 @@ TEST_CASE("GPL: a library compute program is compiled before the game asks for i
     CHECK(cache.Stats().library_used_other == 0);
 }
 
+TEST_CASE("GPL: a library compute program that reads a buffer texture is compiled as the game uses it",
+          "[nvn][nvn-shader-parts][pipeline-lookahead]") {
+    const auto vulkan = MakeHeadlessVulkan({.nvn_hle = true, .nvn_pipeline_library = true});
+    if (!vulkan || !vulkan->device->IsExtGraphicsPipelineLibrarySupported()) {
+        SKIP("no Vulkan device with VK_EXT_graphics_pipeline_library");
+    }
+    static constexpr u32 BUFFER_HANDLE = 0x28;
+    static constexpr u32 IMAGE_HANDLE = 0x2a;
+    class SceneOracle final : public TextureOracle {
+    public:
+        [[nodiscard]] TextureInfo Query(u32, const VC::NvnHandleRecord& record) const override {
+            TextureInfo info;
+            if (record.offset == BUFFER_HANDLE * sizeof(u32)) {
+                info.type = Shader::TextureType::Buffer;
+            }
+            return info;
+        }
+    };
+    static constexpr std::array<u32, 4> FETCH_BUFFER{0xff067b66, 0x108000ff | (BUFFER_HANDLE << 8),
+                                                     0x008e01ff, 0x000fe200};
+    static constexpr std::array<u32, 4> FETCH_IMAGE{
+        0xff077b66, 0x308000ff | (IMAGE_HANDLE << 8), 0x008e01ff, 0x000fe200};
+    static constexpr std::array<u32, 4> LOAD_ADDRESS_LOW{0xff027624, 0x00000400, 0x078e00ff,
+                                                         0x000fe200};
+    static constexpr std::array<u32, 4> LOAD_ADDRESS_HIGH{0xff037624, 0x00000500, 0x078e00ff,
+                                                          0x000fe200};
+    static constexpr std::array<u32, 4> STORE_BUFFER{0x02007386, 0x00000006, 0x0010a900,
+                                                     0x000fe200};
+    static constexpr std::array<u32, 4> STORE_IMAGE{0x02007386, 0x00000407, 0x0010a900, 0x000fe200};
+    std::vector<u32> words;
+    const auto append = [&](const std::array<u32, 4>& instruction) {
+        words.insert(words.end(), instruction.begin(), instruction.end());
+    };
+    const bool with_image = GENERATE(false, true);
+    append(LOAD_ADDRESS_LOW);
+    append(LOAD_ADDRESS_HIGH);
+    append(FETCH_BUFFER);
+    append(STORE_BUFFER);
+    if (with_image) {
+        append(FETCH_IMAGE);
+        append(STORE_IMAGE);
+    }
+    append(EXIT_INSTRUCTION);
+    TestProgram program = MakeTestProgram(5, words);
+    program.control[0xb2] = 1;
+    program.control[0xba] = 0x20;
+    program.hash = HashProgramStage(program.control, program.code);
+    const auto prepared = VC::PrepareNvnProgram(
+        VC::NvnProgramBinary{VC::ShaderStage::Compute, program.control, program.code});
+    INFO(prepared->error);
+    REQUIRE(prepared->error.empty());
+    auto options = GplOptions();
+    options.prefetch_graphics = true;
+    options.library_programs = [&program](std::stop_token) {
+        VideoCommon::ShaderWarm::LibraryPrograms programs;
+        programs.compute.push_back({program.control, program.code});
+        return programs;
+    };
+    PipelineCache cache{*vulkan->device, options};
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    while (cache.Stats().library_compiled == 0 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    cache.Flush();
+    REQUIRE(cache.Stats().library_compiled == 1);
+
+    const SceneOracle oracle;
+    const auto pipeline = cache.GetCompute(MakeComputeRequest(program, &oracle));
+    REQUIRE(pipeline);
+    CHECK(std::ranges::any_of(pipeline->descriptors.bindings, [](const VC::DescriptorBinding& binding) {
+        return binding.type == Shader::TextureType::Buffer &&
+               binding.role == VC::DescriptorRole::TexelBuffer;
+    }));
+    CHECK(cache.Stats().library_used == 1);
+    CHECK(cache.Stats().library_used_other == 0);
+}
+
 TEST_CASE("GPL: the emulated GPU path ignores nvn_pipeline_library", "[nvn]") {
     bool hle_has_it = false;
     {
@@ -5656,6 +5958,9 @@ TEST_CASE("dedup_dynamic_state: dynamic states and unread vertex inputs share on
         const auto p_alpha = cold.GetGraphics(alpha_test);
         REQUIRE(p_alpha != nullptr);
         REQUIRE(p_alpha != first);
+        GraphicsRequest faded = alpha_test;
+        faded.state.alpha_ref_bits = 0x3E800000u;
+        REQUIRE(cold.GetGraphics(faded) == p_alpha);
 
         GraphicsRequest dual_src = base;
         dual_src.state.color = VC::ColorState::WithBlendEnabled(dual_src.state.color, 0, true);

@@ -83,6 +83,34 @@ TEST_CASE("NVN parallel upload completes every layer exactly once before returni
     }
 }
 
+TEST_CASE("nvn memory: large buffers freed in a burst do not pile up under new ones", "[nvn]") {
+    auto vulkan = MakeHeadlessVulkan();
+    if (!vulkan) {
+        SKIP("no Vulkan device");
+    }
+    if (!vulkan->device->CanReportMemoryUsage()) {
+        SKIP("the driver does not report its memory usage");
+    }
+    constexpr u64 BUFFER_BYTES = 48_MiB;
+    constexpr u32 KEPT = 4;
+    Vulkan::MemoryAllocator allocator{*vulkan->device};
+    const u64 before = vulkan->device->GetDeviceMemoryUsage();
+    u64 peak = before;
+    for (u32 round = 0; round < 24; ++round) {
+        std::array<Vulkan::vk::Buffer, KEPT> buffers;
+        for (auto& buffer : buffers) {
+            buffer = allocator.CreateBuffer(
+                {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                 .size = BUFFER_BYTES,
+                 .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT},
+                Vulkan::MemoryUsage::DeviceLocal);
+            REQUIRE(*buffer != VK_NULL_HANDLE);
+            peak = (std::max)(peak, vulkan->device->GetDeviceMemoryUsage());
+        }
+    }
+    CHECK(peak - before <= KEPT * BUFFER_BYTES + 128_MiB);
+}
+
 TEST_CASE("NVN background tasks run every slice once and finish before their owner", "[nvn]") {
     for (const size_t count : {0u, 1u, 3u, 257u}) {
         std::vector<std::atomic<u32>> visits(count);
@@ -2522,6 +2550,87 @@ TEST_CASE("NVN sparse bind rejection publishes no timeline dependency",
     CHECK(impl.SparseSubmitWait().second == 0u);
 }
 
+TEST_CASE("NVN large pools: the backing thread prepares the pages, the first use takes them",
+          "[nvn][pool-warmup]") {
+    auto vulkan = MakeHeadlessVulkan({.nvn_hle = true});
+    if (!vulkan || vulkan->device->IsIntegrated()) {
+        SKIP("requires a discrete Vulkan device");
+    }
+    constexpr u64 POOL = 5;
+    constexpr u64 POOL_VA = 0x3000'0000;
+    constexpr u64 FIRST_RUN = 40_MiB;
+    constexpr u64 SIZE = 96_MiB;
+    constexpr u32 COMPRESSIBLE = 0x80;
+    const bool split = GENERATE(false, true);
+    CAPTURE(split);
+    FakeMemory memory;
+    if (split) {
+        memory.Add(POOL_VA, FIRST_RUN);
+        memory.Add(POOL_VA + FIRST_RUN, SIZE - FIRST_RUN);
+    } else {
+        memory.Add(POOL_VA, SIZE);
+    }
+    Nvn::Context::Impl impl(*vulkan->device, vulkan->submit_mutex, nullptr, {});
+    impl.guest.store(&memory);
+    if (!impl.HostImportEnabled()) {
+        SKIP("requires host memory import");
+    }
+    const auto wait_for = [](const auto& done) {
+        for (u32 i = 0; i < 5000 && !done(); ++i) {
+            std::this_thread::sleep_for(1ms);
+        }
+        return done();
+    };
+    const auto idle = [&impl] {
+        std::scoped_lock lock{impl.backing_queue_mutex};
+        return impl.backing_queue.empty() && impl.warm_queue.empty() &&
+               impl.warm_retired.empty() && impl.backing_active == 0;
+    };
+    SECTION("used after it was prepared") {
+        impl.CreatePoolNow({.serial = POOL, .guest_address = POOL_VA, .size = SIZE, .flags = 0x22});
+        REQUIRE(wait_for(idle));
+        if (impl.pools_warmed.load() == 0) {
+            SKIP("not enough free system memory");
+        }
+        Nvn::Pool& pool = *impl.pools.at(POOL);
+        CHECK(pool.pending.load());
+        CHECK(pool.backing == Nvn::Pool::Backing::None);
+        CHECK(impl.warm_bytes.load() == SIZE);
+        impl.EnsureBacking(pool);
+        CHECK_FALSE(pool.pending.load());
+        CHECK(pool.warm_runs.empty());
+        if (split) {
+            CHECK(pool.split_runs.size() == 2);
+        } else {
+            CHECK(pool.backing == Nvn::Pool::Backing::Imported);
+        }
+        REQUIRE(wait_for(idle));
+        CHECK(impl.warm_bytes.load() == 0);
+    }
+    SECTION("destroyed while it is prepared") {
+        impl.CreatePoolNow({.serial = POOL, .guest_address = POOL_VA, .size = SIZE, .flags = 0x22});
+        impl.DestroyNow(POOL);
+        REQUIRE(wait_for(idle));
+        CHECK(impl.warm_bytes.load() == 0);
+    }
+    SECTION("used while it is prepared") {
+        impl.CreatePoolNow({.serial = POOL, .guest_address = POOL_VA, .size = SIZE, .flags = 0x22});
+        impl.EnsureBacking(*impl.pools.at(POOL));
+        CHECK_FALSE(impl.pools.at(POOL)->pending.load());
+        REQUIRE(wait_for(idle));
+        CHECK(impl.warm_bytes.load() == 0);
+    }
+    SECTION("texture pools are left alone") {
+        impl.CreatePoolNow({.serial = POOL,
+                            .guest_address = POOL_VA,
+                            .size = SIZE,
+                            .flags = 0x22 | COMPRESSIBLE});
+        REQUIRE(wait_for(idle));
+        CHECK(impl.warm_bytes.load() == 0);
+        CHECK(impl.pools.at(POOL)->pending.load());
+    }
+}
+
 TEST_CASE("MKW BC3: large atlas residency fits a constrained device heap",
           "[.vram-stress]") {
     auto vulkan = MakeHeadlessVulkan();
@@ -4218,10 +4327,16 @@ TEST_CASE("MKW buffer lookup cache follows pool replacement and virtual remaps",
     resolve(0x10120, 64, 1, 0x120);
     resolve(0x10140, 128, 1, 0x140);
     CHECK(impl->mkw_resolve_hits == 2u);
+    const auto next_pool = [&] {
+        return impl->NextPoolAddress(*impl->pools.at(1), impl->pool_generation.load());
+    };
+    CHECK(next_pool() == 0x30000);
     impl->CreatePoolNow({.serial = 4, .guest_address = 0x10100, .size = 0x100});
+    CHECK(next_pool() == 0x10100);
     resolve(0x100c0, 128, 1, 0xc0);
     resolve(0x10120, 64, 4, 0x20);
     impl->DestroyNow(4);
+    CHECK(next_pool() == 0x30000);
     resolve(0x10120, 64, 1, 0x120);
     impl->MapVirtualNow(3, {{0, 1, 0x200, 0x1000}});
     resolve(0x50040, 64, 1, 0x240);
@@ -6914,6 +7029,14 @@ TEST_CASE("NVN tracked textures upload straight from imported guest memory",
                         .flags = POOL_CPU_CACHED});
     context.CreatePool({.serial = VIRTUAL_POOL, .guest_address = VIRTUAL_VA, .size = 64_MiB,
                         .flags = POOL_VIRTUAL});
+    const auto backed = [&] {
+        const Nvn::ContextStats stats = context.Stats();
+        return stats.pools_imported + stats.pools_split_imported + stats.pools_mirrored >= 2;
+    };
+    for (u32 i = 0; i < 5000 && !backed(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(backed());
     u64 seq = 0;
 
     const auto put_tile = [&](u64 tile, u8 seed) {
@@ -7104,4 +7227,32 @@ TEST_CASE("nvn save state: GPU-only pool bytes, textures and mappings move to a 
     CHECK(fresh.context.RestoreGpuContents(wrong.header, wrong.bytes, reason) ==
           VC::GpuContentRestore::Skipped);
     CHECK(fresh.context.Stats().ops_failed == 0);
+}
+
+TEST_CASE("NVN Vulkan: a repeated pool write keeps the pending writes as they are",
+          "[nvn][vulkan]") {
+    auto vulkan = MakeHeadlessVulkan();
+    if (!vulkan) {
+        SKIP("no usable Vulkan 1.3 device");
+    }
+    Nvn::Context::Impl impl(*vulkan->device, vulkan->submit_mutex, nullptr, {});
+    constexpr u64 BASE = 0x3100000000;
+    for (u32 i = 0; i < 40; ++i) {
+        impl.NoteNonInlinePoolWrite(BASE + (i % 4) * 0x10000, 0x4000, 7);
+        impl.NoteNonInlinePoolWrite(BASE + (i % 4) * 0x10000 + 0x1000, 0x1000, 7);
+        CHECK(impl.pending_pool_writes.size() == (std::min)(i + 1, 4u));
+        CHECK(impl.pending_dead == 0);
+    }
+    impl.NoteNonInlinePoolWrite(BASE, 0x4000, 8);
+    impl.ErasePendingPoolWritesForSeq(7);
+    CHECK(impl.NeedsGpuFlushForUniform(BASE + 0x100, BASE + 0x200, 9));
+    CHECK_FALSE(impl.NeedsGpuFlushForUniform(BASE + 0x10000, BASE + 0x14000, 9));
+
+    const std::vector<u8> bytes(0x1000, u8{0x5a});
+    impl.NoteFlushedInlinePoolWrite(BASE + 0x1000, bytes.data(), bytes.size(), 8);
+    impl.NoteNonInlinePoolWrite(BASE + 0x1000, 0x1000, 8);
+    std::vector<u8> seen(0x1000, u8{0});
+    impl.ApplyPendingInlineWrites(BASE + 0x1000, seen.data(), seen.size(), 8);
+    CHECK(std::ranges::all_of(seen, [](u8 value) { return value == 0; }));
+    CHECK(impl.NeedsGpuFlushForUniform(BASE + 0x1000, BASE + 0x1100, 8));
 }

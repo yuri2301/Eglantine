@@ -925,7 +925,7 @@ struct PipelineCache::Impl {
 
 inline thread_local bool warming_thread = false;
 
-[[nodiscard]] bool AllowSpeculativeLibraryWarmup(u64 title_id, const Device& device);
+[[nodiscard]] bool AllowSpeculativeLibraryWarmup(const Device& device);
 
 inline void RaiseTo(std::atomic<u64>& longest, u64 value) {
     u64 current = longest.load(std::memory_order_relaxed);

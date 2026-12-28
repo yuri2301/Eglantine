@@ -238,6 +238,7 @@ RecommendedSettingsDialog::RecommendedSettingsDialog(const Settings::GamePreset&
     save_for_game = new QCheckBox(tr("Save the selected settings to this game's configuration"),
                                   options);
     save_for_game->setEnabled(can_save);
+    save_for_game->setChecked(can_save);
     save_for_game->setToolTip(
         can_save ? tr("Otherwise they are only used for this launch.")
                  : tr("This game has no per-game configuration to save to."));

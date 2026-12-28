@@ -298,6 +298,7 @@ public:
     void RestoreCompletedSync(u64 serial) override;
     void ClearSync(u64 serial) override;
 
+    friend struct DrawContextTest;
     struct Impl;
 
 private:

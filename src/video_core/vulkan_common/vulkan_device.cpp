@@ -12,12 +12,15 @@
 #include <atomic>
 #include <bitset>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <optional>
 #include <thread>
 #include <tuple>
+#include <unordered_map>
 #include "common/crash_record.h"
 #include "common/container/unordered_map.h"
 #include "common/container/unordered_set.h"
@@ -37,6 +40,7 @@
 #include <ranges>
 #include "common/settings.h"
 #include "common/settings_enums.h"
+#include "common/thread.h"
 #include "shader_recompiler/bindless_table.h"
 #include "video_core/vulkan_common/nsight_aftermath_tracker.h"
 #include "video_core/vulkan_common/vma.h"
@@ -818,14 +822,105 @@ void NoteMemoryCall(const char* what, u64 bytes, u32 type,
     }
 }
 
+void FreeMemoryNow(VkDevice device, VkDeviceMemory memory,
+                   const VkAllocationCallbacks* callbacks) {
+    const auto start = std::chrono::steady_clock::now();
+    free_memory.load(std::memory_order_relaxed)(device, memory, callbacks);
+    NoteMemoryCall("freed", 0, 0, start);
+}
+
+class MemoryReleaser {
+public:
+    static MemoryReleaser& Get() {
+        static MemoryReleaser* const instance = new MemoryReleaser;
+        return *instance;
+    }
+
+    void NoteAllocation(VkDeviceMemory memory, u64 bytes) {
+        std::scoped_lock lock{mutex};
+        sizes.insert_or_assign(memory, bytes);
+    }
+
+    void Release(VkDevice device, VkDeviceMemory memory) {
+        {
+            std::scoped_lock lock{mutex};
+            if (const auto it = sizes.find(memory); it != sizes.end()) {
+                waiting_bytes += it->second;
+                sizes.erase(it);
+            }
+            if (!started) {
+                started = true;
+                std::thread([this] { Run(); }).detach();
+            }
+            waiting.push_back({device, memory});
+        }
+        work.notify_one();
+    }
+
+    bool Drain(u64 allowed_bytes = 0) {
+        std::unique_lock lock{mutex};
+        if ((waiting.empty() && !busy) || (allowed_bytes != 0 && waiting_bytes <= allowed_bytes)) {
+            return false;
+        }
+        idle.wait(lock, [this] { return waiting.empty() && !busy; });
+        return true;
+    }
+
+private:
+    struct Entry {
+        VkDevice device;
+        VkDeviceMemory memory;
+    };
+
+    void Run() {
+        Common::SetCurrentThreadName("VkMemoryFree");
+        std::vector<Entry> batch;
+        std::unique_lock lock{mutex};
+        while (true) {
+            work.wait(lock, [this] { return !waiting.empty(); });
+            batch.swap(waiting);
+            busy = true;
+            lock.unlock();
+            for (const Entry& entry : batch) {
+                FreeMemoryNow(entry.device, entry.memory, nullptr);
+            }
+            batch.clear();
+            lock.lock();
+            busy = false;
+            if (waiting.empty()) {
+                waiting_bytes = 0;
+                idle.notify_all();
+            }
+        }
+    }
+
+    std::mutex mutex;
+    std::condition_variable work;
+    std::condition_variable idle;
+    std::vector<Entry> waiting;
+    std::unordered_map<VkDeviceMemory, u64> sizes;
+    u64 waiting_bytes{};
+    bool busy{};
+    bool started{};
+};
+
 VKAPI_ATTR VkResult VKAPI_CALL TimedAllocateMemory(VkDevice device,
                                                    const VkMemoryAllocateInfo* info,
                                                    const VkAllocationCallbacks* callbacks,
                                                    VkDeviceMemory* memory) {
     const Common::FrameStats::Scope stall{Common::FrameStats::Cause::VramAllocate};
     const auto start = std::chrono::steady_clock::now();
-    const VkResult result =
-        allocate_memory.load(std::memory_order_relaxed)(device, info, callbacks, memory);
+    const auto allocate = allocate_memory.load(std::memory_order_relaxed);
+    constexpr u64 MAX_WAITING_BYTES = u64{64} << 20;
+    auto& releaser = MemoryReleaser::Get();
+    releaser.Drain(MAX_WAITING_BYTES);
+    VkResult result = allocate(device, info, callbacks, memory);
+    if (result != VK_SUCCESS && releaser.Drain()) {
+        result = allocate(device, info, callbacks, memory);
+    }
+    if (result == VK_SUCCESS) {
+        releaser.NoteAllocation(*memory, info->allocationSize);
+    }
     NoteMemoryCall("allocated", info->allocationSize, info->memoryTypeIndex, start);
     return result;
 }
@@ -833,9 +928,11 @@ VKAPI_ATTR VkResult VKAPI_CALL TimedAllocateMemory(VkDevice device,
 VKAPI_ATTR void VKAPI_CALL TimedFreeMemory(VkDevice device, VkDeviceMemory memory,
                                            const VkAllocationCallbacks* callbacks) {
     const Common::FrameStats::Scope stall{Common::FrameStats::Cause::VramFree};
-    const auto start = std::chrono::steady_clock::now();
-    free_memory.load(std::memory_order_relaxed)(device, memory, callbacks);
-    NoteMemoryCall("freed", 0, 0, start);
+    if (callbacks == nullptr && memory != VK_NULL_HANDLE) {
+        MemoryReleaser::Get().Release(device, memory);
+        return;
+    }
+    FreeMemoryNow(device, memory, callbacks);
 }
 
 }
@@ -912,6 +1009,7 @@ Device::~Device() {
         }
     }
     vmaDestroyAllocator(allocator);
+    MemoryReleaser::Get().Drain();
 }
 
 VmaPool Device::GetSeparatePool(SeparatePool kind, u32 memory_type,

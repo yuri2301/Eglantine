@@ -45,6 +45,9 @@ public:
     [[nodiscard]] u64 CompletedSeq() const noexcept {
         return snapshot != nullptr ? snapshot->completed_seq : 0;
     }
+    [[nodiscard]] u64 Epoch() const noexcept {
+        return epoch;
+    }
     [[nodiscard]] size_t Find(u64 address, u64 size) const;
     [[nodiscard]] const VC::UniformSnapshot::Range& RangeAt(size_t index) const {
         return snapshot->ranges[index];
@@ -92,6 +95,7 @@ private:
 
     VC::UniformSnapshot* snapshot{};
     u64 seq{};
+    u64 epoch{1};
     size_t live_ranges{};
     std::vector<u8> dropped;
     std::vector<Upload> uploads;

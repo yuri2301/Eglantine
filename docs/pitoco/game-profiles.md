@@ -220,7 +220,7 @@ What changes:
 
 ## Mario Kart World and Bananza on upstream's December 26 version (0.5.6)
 
-Pitoco merges Eglantine `3ba7eb8f37` (December 27).
+Pitoco merges Eglantine `1c6b6e8fc7` (December 27, late).
 
 - **Replay thread (13–20 ms per frame in the December 23 session):** command lists are expanded on several threads, submission moves to the encoder thread, and uniform pages that are rewritten all the time are no longer write-protected. The reserved replay core only applies to CPUs with performance and efficiency cores, so not to this one.
 - **Shaders:** programs are prepared when the game creates them and recorded pipelines are rebuilt in the order the game loads them. The cache format changes from 20 to 22, but the separate recording of seen pipelines keeps its format, so they are rebuilt from it.
@@ -238,3 +238,22 @@ Pitoco merges Eglantine `3ba7eb8f37` (December 27).
 - **The path's own limit:** upstream measured 34.2 to 36.9 presents/s in Hyrule Field on the emulated GPU (RTX 4060 Laptop), with the batching that 0.5.6 adds. On VTX-HLE its field route rose from 25.0 to 29.3, so switching path does not help there yet.
 - **CPU or graphics card:** 0.5.6 logs the CPU time of both GPU threads and the time from the last one to the frame's fence, so the next session answers this.
 - **Logs:** 0.5.6 keeps the last six logs before the current one instead of one.
+
+## Ocarina of Time on 0.5.8 (December 27)
+
+- **Double speed:** the game's own configuration had the frame pacing mode at 120 FPS. On VTX-HLE the emulated display then ran at 120 Hz, and the real-time step never goes below one 60 Hz step, so light scenes (title, cutscenes) ran up to twice as fast. Ocarina is now held at 60 there whatever the mode, like Mario Kart World.
+- **CPU, not graphics card:** on the emulated GPU the frame's fence completed 0.01 ms after the back thread. In slow scenes the front thread used 15–26 ms and the back thread 17–38 ms of CPU per frame.
+- **VTX-HLE warms up:** one 30-minute session, same settings, frame rate over windows of actual play:
+
+| Time | Average | Pipelines built |
+| --- | --- | --- |
+| 300–600 s | 27.8 fps | 853 |
+| 600–900 s | 29.8 fps | 417 |
+| 900–1200 s | 40.8 fps | 274 |
+| 1200–1500 s | 42.0 fps | 389 |
+| 1500–1870 s | 55.7 fps | 244 |
+
+The route differed between rows, so this is a trend, not a benchmark.
+
+- **Preset:** Graphics path VTX-HLE, render target 1440p (the console's own docked size), frame pacing 60 FPS and speed limit 100%. Mario Kart World and Bananza get the last two as well. The CPU and GPU clock settings have no effect on Switch 2 games on this path.
+- **Saving:** the box that saves the recommended settings to the game's configuration is now ticked by default. Before, accepted settings only lasted for one launch.

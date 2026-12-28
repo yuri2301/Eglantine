@@ -577,7 +577,7 @@ TranslationState MakeTranslationState(const GraphicsFixedState& key_state,
     out.point_size_bits = key_state.point_size_bits;
     const auto alpha = ToAlphaTestFunction(VCN::ColorState::AlphaFunc(key_state.color));
     out.alpha_func = alpha ? static_cast<u32>(*alpha) + 1 : 0;
-    out.alpha_ref_bits = key_state.alpha_ref_bits;
+    out.alpha_ref_bits = 0;
     out.convert_depth_mode = key_state.depth_mode == 0 ? 1 : 0;
     out.dual_source_blend = UsesDualSourceBlend(key_state) ? 1 : 0;
     for (u32 slot = 0; slot < MAX_COLOR_TARGETS; ++slot) {

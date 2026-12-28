@@ -29,6 +29,7 @@
 
 #include "common/hdr.h"
 #include "common/scratch_buffer.h"
+#include "common/thread_worker.h"
 #include "video_core/game_frame_size.h"
 #include "video_core/nvn_draw_probe.h"
 #include "video_core/nx2_debug_control.h"
@@ -39,11 +40,13 @@
 #include "video_core/upscaler.h"
 #include "video_core/renderer_vulkan/nvn/nvn_debug.h"
 #include "video_core/renderer_vulkan/nvn/nvn_debug_capture.h"
+#include "video_core/renderer_vulkan/nvn/nvn_pass_segments.h"
 #include "video_core/renderer_vulkan/nvn/nvn_alias_gpu.h"
 #include "video_core/renderer_vulkan/nvn/nvn_fsr3_gpu.h"
 #include "video_core/renderer_vulkan/nvn/nvn_astc_gpu.h"
 #include "video_core/renderer_vulkan/nvn/nvn_camera_motion.h"
 #include "video_core/renderer_vulkan/nvn/nvn_bc_encode.h"
+#include "video_core/renderer_vulkan/nvn/nvn_depth_resample.h"
 #include "video_core/renderer_vulkan/nvn/nvn_scaled_copy.h"
 #include "video_core/renderer_vulkan/nvn/nvn_mesh_indirect.h"
 #include "video_core/renderer_vulkan/nvn/nvn_quad_indirect.h"
@@ -65,6 +68,8 @@
 #include "video_core/renderer_vulkan/nvn/nvn_screenshot.h"
 #include "video_core/renderer_vulkan/nvn/nvn_rescale.h"
 #include "video_core/renderer_vulkan/nvn/nvn_sparse_writes.h"
+#include "video_core/renderer_vulkan/nvn/nvn_memory_policy.h"
+#include "video_core/renderer_vulkan/nvn/nvn_standin_upgrade.h"
 #include "video_core/renderer_vulkan/nvn/nvn_storage_pressure.h"
 #include "video_core/renderer_vulkan/nvn/nvn_target_history.h"
 #include "video_core/renderer_vulkan/nvn/nvn_texture_layout.h"
@@ -257,6 +262,8 @@ struct Pool {
         u64 pin_size{};
     };
     std::vector<SplitRun> split_runs;
+    std::vector<SplitRun> warm_runs;
+    u64 warm_offset{};
     Common::HostMemory* pin_memory{};
     const void* pin_host{};
     u64 pin_size{};
@@ -296,6 +303,8 @@ struct Pool {
         return false;
     }
     u64 split_raw_epoch_seen{};
+    u64 next_pool_address{};
+    u64 next_pool_generation{~u64{0}};
 
     [[nodiscard]] VkBuffer Handle() const noexcept {
         return backing == Backing::Imported ? *imported.buffer : *buffer;
@@ -373,6 +382,7 @@ struct Storage : std::enable_shared_from_this<Storage> {
     u64 last_used_seq{0};
     u64 last_used_present{0};
     u64 retry_image_present{};
+    u32 image_retries{};
     u64 last_demoted_present{~u64{0}};
     u64 checked_seq{~u64{0}};
     u64 pool_gen_seen{~u64{0}};
@@ -441,6 +451,12 @@ struct Storage : std::enable_shared_from_this<Storage> {
     bool standin_empty{false};
     bool standin_fresh{false};
     bool standin_srgb_view{false};
+    bool standin_upgraded{false};
+    bool standin_waiting{false};
+    u32 standin_attempts{0};
+    u64 standin_uploads{0};
+    u64 standin_upload_present{0};
+    u64 standin_upload_gen{0};
     std::optional<AstcStandin> pending_standin;
     Tegra::Texture::ASTC::Channels standin_class{Tegra::Texture::ASTC::Channels::Rgba};
 };
@@ -667,6 +683,7 @@ struct CmdDestroy {
 struct CmdSubmit {
     VC::Submission submission;
     std::shared_ptr<InFlight> flight;
+    PassSegmentsHold segments;
 };
 struct CmdPresent {
     VC::PresentRequest request;
@@ -1031,12 +1048,19 @@ struct Context::Impl {
     std::mutex backing_queue_mutex;
     std::condition_variable backing_cv;
     std::deque<std::shared_ptr<Pool>> backing_queue;
+    std::deque<std::shared_ptr<Pool>> warm_queue;
+    std::vector<Pool::SplitRun> warm_retired;
+    std::atomic<u64> warm_bytes{0};
+    std::atomic<u64> pools_warmed{0};
     size_t backing_active{0};
     bool backing_stop{false};
     std::thread backing_thread;
     std::atomic<u64> pools_backed_background{0};
     void BackingMain();
     void BackPoolLocked(Pool& pool);
+    [[nodiscard]] bool WarmPoolSlice(Pool& pool);
+    void RetireWarmRuns(Pool& pool);
+    void FreeWarmRuns(std::vector<Pool::SplitRun>& runs);
     [[nodiscard]] bool InImportedChunk(const u8* host, u64 size) const;
     std::atomic<u64> chunk_imports{0};
     std::atomic<u64> chunk_import_ns{0};
@@ -1081,6 +1105,8 @@ struct Context::Impl {
     std::mutex wait_mutex;
     std::condition_variable wait_cv;
     std::thread replay_thread;
+    std::unique_ptr<Common::ThreadWorker> segment_worker;
+    [[nodiscard]] PassSegmentsHold ScanAhead(const VC::Submission& submission);
     std::thread complete_thread;
     void ReleaseFlight(InFlight& flight, bool gpu_complete);
     std::thread loss_report_thread;
@@ -1103,7 +1129,15 @@ struct Context::Impl {
 
     bool mario_kart_world{};
     bool replay_core_reserved{};
-    bool limited_amd_vram{};
+    std::atomic<bool> limited_vram{};
+    std::atomic<u64> pool_mirror_budget{~u64{0}};
+    bool storage_cache_budget_auto{};
+    ImageCacheBudget image_cache_budget;
+    void UpdateMemoryPolicy(const Device::DeviceMemoryPressure& memory);
+    [[nodiscard]] bool LimitedVram() const noexcept {
+        return limited_vram.load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] vk::Buffer CreatePoolMirrorBuffer(u64 address, u64 size) const;
     bool mkw_lazy_raw{true};
     bool storage_snapshot{};
     std::atomic<bool> sync_replay{false};
@@ -1211,6 +1245,7 @@ struct Context::Impl {
     void PushPendingPoolWrite(PendingPoolWrite&& write);
     void RemovePendingPoolWrite(u32 index);
     void RemovePendingPoolWritesWithin(u64 begin, u64 end);
+    [[nodiscard]] bool PendingPoolWriteCovers(u64 begin, u64 end, u64 seq) const;
     void SettlePendingPoolWrites();
     void RebuildPendingPoolIndex();
     void CollapsePendingPoolWrites();
@@ -1457,6 +1492,8 @@ struct Context::Impl {
     void MirrorCollectCpuWrites(Pool& pool, PoolMirror& mirror, u64 offset, u64 size);
     void MirrorArmRuns(Pool& pool, PoolMirror& mirror, VC::GuestMemory* memory, size_t first_new,
                        const std::vector<std::pair<u64, u64>>& runs);
+    void MirrorNoteCopyIns(PoolMirror& mirror, size_t first_new,
+                           const std::vector<std::pair<u64, u64>>& runs);
     void MirrorTakeStaleWanted(Pool& pool, std::vector<std::pair<u64, u64>>& runs);
     void MirrorMarkPrefetch(Pool& pool, u64 offset, u64 size);
     void MirrorInvalidateReadOnly(bool written_through);
@@ -1539,6 +1576,9 @@ struct Context::Impl {
     std::unique_ptr<ScaledCopyGpu> scaled_copy;
     bool scaled_copy_attempted{false};
     [[nodiscard]] ScaledCopyGpu* ScaledCopy();
+    std::unique_ptr<DepthResampleGpu> depth_resample;
+    bool depth_resample_failed{false};
+    [[nodiscard]] DepthResampleGpu* DepthResample();
     std::unique_ptr<AstcBcTranscoder> astc_bc;
     std::future<std::unique_ptr<AstcBcTranscoder>> astc_bc_future;
     [[nodiscard]] AstcBcTranscoder* AstcBc();
@@ -1587,6 +1627,8 @@ struct Context::Impl {
                                                    bool& empty);
     void ChooseSmartStandin(Storage& s);
     void SetStandin(Storage& s, AstcStandin standin);
+    void DropStandinImage(Storage& s, u64 seq);
+    StandinUpgrades standin_upgrades;
     bool bc_timing{false};
     double bc_timestamp_period{1.0};
     u64 bc_timestamp_mask{~u64{0}};
@@ -1719,6 +1761,7 @@ struct Context::Impl {
     u64 next_alias_serial{~u64{0}};
     void DestroyNow(u64 serial);
     bool ResolveBuffer(u64 address, u64 size, Pool*& pool, u64& offset) const;
+    [[nodiscard]] u64 NextPoolAddress(Pool& pool, u64 generation) const;
     [[nodiscard]] vk::Buffer CreateHostBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
                                               MemoryUsage usage_hint,
                                               AllocationKind kind = AllocationKind::Other) const;
@@ -1795,6 +1838,9 @@ struct Context::Impl {
     Rescale::SceneSizes rescale_scene_sizes;
     bool DownscaleNow(Storage& s);
     void RecordScaleBlit(vk::CommandBuffer cmd, Storage& native, bool to_scaled) const;
+    [[nodiscard]] bool ResamplesDepth(const Storage& native);
+    [[nodiscard]] std::shared_ptr<void> RecordDepthResample(vk::CommandBuffer cmd, Storage& native,
+                                                            bool to_scaled);
     void FlushTextureNow(CmdFlushTexture& command);
     void ArmGpuTakeover(Storage& s);
     [[nodiscard]] bool GuestRewroteGpuImage(Storage& s, u64 begin, u64 end, const char*& how);

@@ -416,7 +416,7 @@ void PipelineCache::Impl::QueueWarmShaderParts(
     const std::vector<Disk::GraphicsPipelineRecord>& records,
     const std::unordered_map<Disk::ContentId, StageArtifact, Disk::ContentIdHash>& shaders) {
     if (stat_gpl_fast_links.load(std::memory_order_relaxed) == 0 ||
-        !AllowSpeculativeLibraryWarmup(options.title_id, device)) {
+        !AllowSpeculativeLibraryWarmup(device)) {
         return;
     }
     constexpr size_t WARM_JOBS = 4;

@@ -38,6 +38,7 @@
 #include "shader_recompiler/exception.h"
 #include "shader_recompiler/frontend/maxwell/translate_program.h"
 #include "shader_recompiler/program_header.h"
+#include "video_core/nvn/shader/nvn_driver_layout.h"
 #include "video_core/nvn/state_layouts.h"
 #include "video_core/nx2_knobs.h"
 #include "video_core/renderer_vulkan/nvn/nvn_debug.h"
@@ -256,6 +257,9 @@ ByteBuffer RuntimeKey(u32 nvn_stage, const Shader::RuntimeInfo& info,
     buf.Add(info.alpha_test_func.has_value());
     buf.Add(static_cast<u32>(info.alpha_test_func.value_or(Shader::CompareFunction::Never)));
     buf.Add(std::bit_cast<u32>(info.alpha_test_reference));
+    if (info.alpha_test_reference_offset) {
+        buf.Add(*info.alpha_test_reference_offset);
+    }
     buf.Add(info.y_negate);
     for (const Shader::AttributeType type : info.color_output_types) {
         buf.Add(static_cast<u8>(type));
@@ -297,6 +301,8 @@ u64 HashProfile(const Shader::Profile& profile, const Shader::HostTranslateInfo&
     buf.Add(Shader::Profile::RAW_GLOBAL_TABLE_ADDRESS_OFFSET);
     buf.Add(Shader::Profile::RAW_GLOBAL_TABLE_ENTRY_SIZE);
     buf.Add(host.nvn_raw_global_memory);
+    constexpr bool alpha_reference_in_driver_bank = true;
+    buf.Add(alpha_reference_in_driver_bank);
     buf.Add(host.support_float64);
     buf.Add(host.compute_storage64);
     buf.Add(host.support_float16);
@@ -945,6 +951,17 @@ struct PipelineCache::Impl::StageOutputs {
     }
 };
 
+void AddDriverFloat(Shader::Info& info, u32 offset) {
+    auto& cbufs = info.constant_buffer_descriptors;
+    if ((info.constant_buffer_mask & (1u << VC::DriverBank)) == 0) {
+        info.constant_buffer_mask |= 1u << VC::DriverBank;
+        cbufs.insert(cbufs.begin(), {.index = VC::DriverBank, .count = 1});
+    }
+    info.used_constant_buffer_types |= Shader::IR::Type::F32;
+    u32& used = info.constant_buffer_used_sizes[VC::DriverBank];
+    used = (std::max)(used, offset + static_cast<u32>(sizeof(f32)));
+}
+
 struct PipelineCache::Impl::CachedStage {
     std::vector<u8> runtime;
     u64 switches{};
@@ -1004,6 +1021,9 @@ Shader::RuntimeInfo PipelineCache::Impl::MakeRuntimeInfo(
     case STAGE_FRAGMENT:
         if (ts.alpha_func != 0) {
             info.alpha_test_func = static_cast<Shader::CompareFunction>(ts.alpha_func - 1);
+            if (info.alpha_test_func != Shader::CompareFunction::Always) {
+                info.alpha_test_reference_offset = VC::DriverAlphaReferenceOffset;
+            }
         }
         info.alpha_test_reference = std::bit_cast<float>(ts.alpha_ref_bits);
         info.dual_source_blend = ts.dual_source_blend != 0;
@@ -1223,6 +1243,10 @@ bool PipelineCache::Impl::Translate(const TranslateInput& in, TranslateOutput& o
             if (!translate_stage(stage)) {
                 return false;
             }
+        }
+
+        if (runtime_info.alpha_test_reference_offset) {
+            AddDriverFloat(program.info, *runtime_info.alpha_test_reference_offset);
         }
 
         VC::DescriptorLayout layout;
@@ -1524,6 +1548,15 @@ bool PipelineCache::Impl::WouldWait(const GraphicsRequest& source) {
     if (HasGraphics(key, request.oracle != nullptr ? *request.oracle : DEFAULT_ORACLE)) {
         return false;
     }
+    if (AnyStageRejected(key.hashes)) {
+        return false;
+    }
+    {
+        std::scoped_lock lock{pipeline_mutex};
+        if (failed_graphics.contains(key)) {
+            return false;
+        }
+    }
     if (!GplEnabled()) {
         return true;
     }
@@ -1690,13 +1723,9 @@ bool PipelineCache::Impl::HasGraphics(const GraphicsKey& key, const TextureOracl
     if (it == graphics.end()) {
         return false;
     }
-    try {
-        return std::ranges::any_of(it->second, [&](const auto& candidate) {
-            return candidate->QueriesMatch(oracle);
-        });
-    } catch (const UncapturedTextureQuery&) {
-        return false;
-    }
+    return std::ranges::any_of(it->second, [&](const auto& candidate) {
+        return candidate->QueriesMatch(oracle);
+    });
 }
 
 std::shared_ptr<GraphicsPipeline> PipelineCache::Impl::LinkIfReady(
@@ -1752,7 +1781,11 @@ std::shared_ptr<GraphicsPipeline> PipelineCache::Impl::LinkIfReady(
 void PipelineCache::Impl::RunAsyncGraphics(AsyncGraphicsJob& job,
                                            const std::shared_ptr<PendingKey>& key) {
     std::shared_ptr<GraphicsPipeline> pipeline;
-    const bool built = key->linked_by_draw.load() && HasGraphics(job.key, *job.oracle);
+    bool built = false;
+    try {
+        built = key->linked_by_draw.load() && HasGraphics(job.key, *job.oracle);
+    } catch (const UncapturedTextureQuery&) {
+    }
     if (!stopping.load() && !built) {
         try {
             pipeline = CompileGraphics(job.request, job.key, job.had_variants, job.speculative);

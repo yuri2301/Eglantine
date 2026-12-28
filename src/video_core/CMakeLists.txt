@@ -259,6 +259,8 @@ add_library(video_core STATIC
     renderer_vulkan/nvn/nvn_bc_encode.h
     renderer_vulkan/nvn/nvn_scaled_copy.cpp
     renderer_vulkan/nvn/nvn_scaled_copy.h
+    renderer_vulkan/nvn/nvn_depth_resample.cpp
+    renderer_vulkan/nvn/nvn_depth_resample.h
     renderer_vulkan/nvn/nvn_barrier_track.h
     renderer_vulkan/nvn/nvn_binding_repeats.h
     renderer_vulkan/nvn/nvn_command_stream.cpp
@@ -308,13 +310,18 @@ add_library(video_core STATIC
     renderer_vulkan/nvn/nvn_handle_storage_memo.h
     renderer_vulkan/nvn/nvn_host_import.cpp
     renderer_vulkan/nvn/nvn_host_import.h
+    renderer_vulkan/nvn/nvn_image_set_memo.h
     renderer_vulkan/nvn/nvn_impl.h
+    renderer_vulkan/nvn/nvn_memory_policy.h
+    renderer_vulkan/nvn/nvn_standin_upgrade.cpp
+    renderer_vulkan/nvn/nvn_standin_upgrade.h
     renderer_vulkan/nvn/nvn_line_guard.cpp
     renderer_vulkan/nvn/nvn_line_guard.h
     renderer_vulkan/nvn/nvn_mesh_indirect.cpp
     renderer_vulkan/nvn/nvn_mesh_indirect.h
     renderer_vulkan/nvn/nvn_quad_indirect.cpp
     renderer_vulkan/nvn/nvn_quad_indirect.h
+    renderer_vulkan/nvn/nvn_pass_segments.h
     renderer_vulkan/nvn/nvn_pass_state.h
     renderer_vulkan/nvn/nvn_pathdiff.cpp
     renderer_vulkan/nvn/nvn_pending_write_index.h

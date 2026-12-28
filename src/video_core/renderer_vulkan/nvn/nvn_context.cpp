@@ -339,7 +339,8 @@ Context::Impl::Impl(const Device& device_, std::mutex& submit_mutex_,
         const char* const smart_bc7 = std::getenv("EDEN_NX2_NVN_SMART_BC7");
         smart_bc.bc7 = smart_bc.enabled && BcGpuEncoder::SupportsBc7(device) &&
                        (smart_bc7 == nullptr || std::string_view{smart_bc7} != "0");
-        LOG_INFO(Render_Vulkan, "[nvn] ASTC stand-ins: {}{}{}{}", AstcStandinName(astc_standin),
+        standin_upgrades.enabled = smart_bc.bc7 && astc_gpu_enabled;
+        LOG_INFO(Render_Vulkan, "[nvn] ASTC stand-ins: {}{}{}{}{}", AstcStandinName(astc_standin),
                  astc_standin == AstcStandin::Bc7 ? fmt::format(" (quality {})", bc7_quality)
                                                   : std::string{},
                  chosen == astc_standin ? ""
@@ -350,7 +351,10 @@ Context::Impl::Impl(const Device& device_, std::mutex& submit_mutex_,
                                    "_SMART_BC45, _SMART_BC7, _BC_REFINE)",
                                    SmartBcName(smart_bc),
                                    bc45_unsupported ? "; the device cannot hold BC4/BC5" : "")
-                     : std::string{});
+                     : std::string{},
+                 standin_upgrades.enabled
+                     ? ", textures in use move to BC7 in the background"
+                     : "");
         if (astc_standin != AstcStandin::Rgba8) {
             const bool bc7 = astc_standin == AstcStandin::Bc7;
             const bool encode_bc7 = bc7 || smart_bc.bc7;
@@ -428,8 +432,10 @@ Context::Impl::Impl(const Device& device_, std::mutex& submit_mutex_,
         }
     }
     draw_resources = std::make_unique<DrawResources>(*this);
+    segment_worker = std::make_unique<Common::ThreadWorker>(1, "NvnPassScan");
     replay_thread = std::thread([this] {
         Common::SetCurrentThreadName("NvnReplay");
+        RaiseReplayPriority();
         CommandStream stream{dld};
         ReplayMain();
         if (replay_core_reserved) {
@@ -609,6 +615,15 @@ void Context::Impl::CompleteBcTimes(const BcUploadTimes& times) {
         const BcUploadTimes::Upload& upload = times.uploads[i];
         const u64 elapsed = (ticks[2 * i + 1] - ticks[2 * i]) & bc_timestamp_mask;
         const u64 ns = static_cast<u64>(static_cast<double>(elapsed) * bc_timestamp_period);
+        if (upload.upgrade) {
+            standin_upgrades.gpu_ns.fetch_add(ns, std::memory_order_relaxed);
+            standin_upgrades.ps_per_texel.store(
+                StandinUpgradePolicy::Average(
+                    standin_upgrades.ps_per_texel.load(std::memory_order_relaxed), upload.bytes,
+                    ns),
+                std::memory_order_relaxed);
+            continue;
+        }
         bc_window.uploads.fetch_add(1, std::memory_order_relaxed);
         bc_window.bytes.fetch_add(upload.bytes, std::memory_order_relaxed);
         bc_window.gpu_ns.fetch_add(ns, std::memory_order_relaxed);
@@ -664,6 +679,18 @@ void Context::Impl::LogBcTimeWindow(u64 present) {
                  bc_window_first_present, present, uploads, bytes >> 20,
                  static_cast<double>(gpu_ns) / 1e6, static_cast<double>(max_ns) / 1e6,
                  untimed != 0 ? fmt::format(", {} more untimed", untimed) : std::string{});
+    }
+    if (const u64 finished = standin_upgrades.finished.load(std::memory_order_relaxed);
+        finished != standin_upgrades.logged) {
+        LOG_INFO(Render_Vulkan,
+                 "[nvn] BC7 upgrades by present {}: {} textures ({} MiB), {} given up, GPU {:.1f} "
+                 "ms in total, {:.2f} ns per texel, {} waiting",
+                 present, finished, standin_upgrades.bytes.load(std::memory_order_relaxed) >> 20,
+                 standin_upgrades.dropped.load(std::memory_order_relaxed),
+                 static_cast<double>(standin_upgrades.gpu_ns.load(std::memory_order_relaxed)) / 1e6,
+                 standin_upgrades.ps_per_texel.load(std::memory_order_relaxed) / 1e3,
+                 standin_upgrades.waiting.size() + standin_upgrades.ready.size());
+        standin_upgrades.logged = finished;
     }
     std::array<u64, 5> classes{};
     u64 classified = 0;
@@ -736,6 +763,7 @@ Context::Impl::~Impl() {
         std::scoped_lock lock{backing_queue_mutex};
         backing_stop = true;
         backing_queue.clear();
+        warm_queue.clear();
     }
     backing_cv.notify_all();
     if (backing_thread.joinable()) {
@@ -820,8 +848,10 @@ Context::Impl::~Impl() {
             for (Pool::SplitRun& run : pool->split_runs) {
                 UnpinImportedHost(run.pin_memory, run.pin_host, run.pin_size);
             }
+            FreeWarmRuns(pool->warm_runs);
         }
     }
+    FreeWarmRuns(warm_retired);
     pools.clear();
     if (sparse_pages) {
         ASSERT_MSG(sparse_pages.use_count() == 1, "a sparse backing outlives the context");
@@ -962,6 +992,41 @@ void Context::Impl::Enqueue(Command&& command, std::shared_ptr<InFlight> flight)
     work_cv.notify_one();
 }
 
+void Context::Impl::UpdateMemoryPolicy(const Device::DeviceMemoryPressure& memory) {
+    const bool was_limited = LimitedVram();
+    const u64 heap = device.GetMainHeapSize();
+    const bool limited =
+        MemoryPolicy::Limited(heap, memory.budget, was_limited, device.IsIntegrated());
+    if (limited != was_limited) {
+        limited_vram.store(limited, std::memory_order_relaxed);
+        allocator->SetLimitedMemory(limited && !device.IsIntegrated());
+        LOG_INFO(Render_Vulkan,
+                 "[nvn] low video memory policy {}: heap {} MiB, budget {} MiB, in use {} MiB",
+                 limited ? "on" : "off", heap >> 20, memory.budget >> 20, memory.occupied >> 20);
+    }
+    pool_mirror_budget.store(MemoryPolicy::PoolMirrors(memory.budget, ~u64{0}, limited),
+                             std::memory_order_relaxed);
+    if (!storage_cache_budget_auto || memory.budget == 0) {
+        return;
+    }
+    const MemoryFacts facts{.heap = heap,
+                            .budget = memory.budget,
+                            .occupied = memory.occupied,
+                            .image_cache = storage_cache_bytes,
+                            .unified = device.IsIntegrated()};
+    const u64 next =
+        image_cache_budget.Next(storage_cache_budget, MemoryPolicy::ImageCache(facts, limited),
+                                stats.presents.load(std::memory_order_relaxed), limited);
+    if (next != storage_cache_budget) {
+        storage_cache_budget = next;
+        LOG_INFO(Render_Vulkan,
+                 "[nvn] storage cache budget {} MiB: device budget {} MiB, in use {} MiB, images "
+                 "{} MiB (EDEN_NX2_NVN_STORAGE_BUDGET_MIB overrides)",
+                 next >> 20, memory.budget >> 20, memory.occupied >> 20,
+                 storage_cache_bytes >> 20);
+    }
+}
+
 void Context::Impl::PlaceReplayThreads(bool reserve) {
     if (const char* value = std::getenv("EDEN_NX2_REPLAY_CORE")) {
         reserve = reserve && std::strtol(value, nullptr, 10) != 0;
@@ -1094,9 +1159,6 @@ void Context::Impl::Dispatch(Command& command) {
         }
         void operator()(CmdSetTitle& c) const {
             impl.mario_kart_world = c.title_id == Settings::MarioKartWorldProgramId;
-            impl.limited_amd_vram = impl.mario_kart_world &&
-                                    impl.device.GetDriverID() == VK_DRIVER_ID_AMD_PROPRIETARY &&
-                                    impl.device.GetMainHeapSize() <= (u64{8} << 30);
             if (impl.mario_kart_world) {
                 LOG_INFO(Render_Vulkan,
                          "[nvn] Mario Kart World: "
@@ -1138,28 +1200,11 @@ void Context::Impl::Dispatch(Command& command) {
                          "(EDEN_NX2_NVN_TRIM_AGE_PRESENTS)",
                          c.title_id, impl.trim_age_presents);
             }
-            if (c.title_id != 0 && !impl.options.storage_cache_budget_bytes.has_value() &&
-                Debug::Get().storage_budget_bytes == 0) {
-                if (const u64 device_budget = impl.device.GetDeviceMemoryBudget();
-                    device_budget != 0) {
-                    const bool limited_mkw_vram =
-                        impl.mario_kart_world && impl.device.IsNvidia() &&
-                        impl.device.GetMainHeapSize() <= (u64{8} << 30);
-                    const u64 pct = device_budget <= (u64{6144} << 20) ? 45 : 60;
-                    const u64 cap_mib = impl.limited_amd_vram ? 2816 : (limited_mkw_vram ? 3072 : 4096);
-                    const u64 cap = cap_mib << 20;
-                    const u64 scaled = (std::min)(device_budget * pct / 100, cap);
-                    if (scaled != impl.storage_cache_budget) {
-                        impl.storage_cache_budget = scaled;
-                        LOG_INFO(Render_Vulkan,
-                                 "[nvn] title {:#018x}: storage cache budget {} MiB ({}% of {} "
-                                 "MiB device budget, capped at {} MiB; "
-                                 "EDEN_NX2_NVN_STORAGE_BUDGET_MIB overrides)",
-                                 c.title_id, impl.storage_cache_budget >> 20, pct,
-                                 device_budget >> 20, cap >> 20);
-                    }
-                }
-            }
+            impl.storage_cache_budget_auto =
+                c.title_id != 0 && !impl.options.storage_cache_budget_bytes.has_value() &&
+                Debug::Get().storage_budget_bytes == 0;
+            impl.image_cache_budget = {};
+            impl.UpdateMemoryPolicy(impl.device.GetDeviceMemoryPressure(impl.vma));
             if (impl.HostImportEnabled()) {
                 std::string probe_error;
                 VkResult probe_result = VK_SUCCESS;
@@ -2098,6 +2143,26 @@ void Context::Destroy(u64 serial) {
     impl->Enqueue(CmdDestroy{serial}, nullptr);
 }
 
+PassSegmentsHold Context::Impl::ScanAhead(const VC::Submission& submission) {
+    if (!segment_worker || !Debug::Get().vertex_stage) {
+        return {};
+    }
+    size_t words = 0;
+    for (const std::vector<u64>& list : submission.lists) {
+        words += list.size();
+    }
+    if (words < PassSegments::MIN_WORDS) {
+        return {};
+    }
+    auto segments = std::make_shared<PassSegments>(
+        submission.lists,
+        IndexStageFilter{.enabled = Debug::Get().index_stage,
+                         .uint8_indices = device.IsExtIndexTypeUint8Supported()});
+    segment_worker->QueueWork(
+        [segments] { segments->Run([](VC::Op op) { return DrawContext::OpKeepsPass(op); }); });
+    return PassSegmentsHold{std::move(segments)};
+}
+
 void Context::Submit(VC::Submission&& submission) {
     if (Debug::Timeline()) {
         size_t words = 0;
@@ -2113,7 +2178,8 @@ void Context::Submit(VC::Submission&& submission) {
                                   VC::IsEndOnlyList(submission.lists.front());
     const u64 seq = submission.seq;
     impl->last_submit_seq.store(seq, std::memory_order_release);
-    impl->Enqueue(CmdSubmit{std::move(submission), flight}, flight);
+    PassSegmentsHold segments = impl->ScanAhead(submission);
+    impl->Enqueue(CmdSubmit{std::move(submission), flight, std::move(segments)}, flight);
     if (impl->sync_replay.load(std::memory_order_acquire) &&
         std::this_thread::get_id() != impl->replay_thread.get_id()) {
         std::unique_lock lock{impl->wait_mutex};
@@ -2967,6 +3033,11 @@ std::string Context::DescribeState() const {
         s.images_allocated.load(), s.storages_recycled.load(), s.storages_taken_over.load(),
         s.spare_images_freed.load(), s.images_too_large_to_spare.load(),
         s.spare_image_bytes.load() >> 20);
+    text += fmt::format(" bc7_upgrades(done/dropped/MiB/gpu_ms)={}/{}/{}/{}",
+                        impl->standin_upgrades.finished.load(),
+                        impl->standin_upgrades.dropped.load(),
+                        impl->standin_upgrades.bytes.load() >> 20,
+                        impl->standin_upgrades.gpu_ns.load() / 1'000'000);
     const u64 render_size = s.render_size.load();
     text += fmt::format(
         " targets_new(shape/place/again/taken_over)={}/{}/{}/{} render_size(now/changes)={}x{}/{} "
@@ -3163,6 +3234,12 @@ void Context::CollectStats(std::vector<VideoCommon::Nvn::SinkStat>& out) const {
         out.push_back({"render_pass_begins", draw.pass_begins.load()});
         out.push_back({"image layout transitions (one barrier entry each)",
                        impl->stats.image_transitions.load()});
+        out.push_back({"texture tables: entries that hold no texture (a dummy is bound)",
+                       draw.table_entries_empty.load()});
+        out.push_back({"texture sets: draws served from a remembered set",
+                       draw.image_set_hits.load()});
+        out.push_back({"texture sets: draws that looked their textures up",
+                       draw.image_set_misses.load()});
         out.push_back({"sampled bindings left in GENERAL (no layout transition)",
                        draw.sampled_in_general.load()});
         out.push_back({"feedback_copy: sampled view overlaps an attached subresource",
@@ -3328,6 +3405,17 @@ void Context::Impl::RemovePendingPoolWritesWithin(u64 begin, u64 end) {
     SettlePendingPoolWrites();
 }
 
+bool Context::Impl::PendingPoolWriteCovers(u64 begin, u64 end, u64 seq) const {
+    if (pending_inline != 0 && begin < pending_inline_end && pending_inline_begin < end) {
+        return false;
+    }
+    return VisitPendingPoolWrites(begin, end, [&](u32 index) {
+        const PendingPoolWrite& write = pending_pool_writes[index];
+        return write.seq == seq && write.inline_bytes.empty() && write.begin <= begin &&
+               end <= write.end;
+    });
+}
+
 void Context::Impl::SettlePendingPoolWrites() {
     while (!pending_pool_writes.empty() && !PendingLive(pending_pool_writes.back())) {
         pending_pool_writes.pop_back();
@@ -3431,6 +3519,9 @@ void Context::Impl::NoteNonInlinePoolWrite(u64 address, u64 size, u64 seq) {
         return;
     }
     PrunePendingPoolWrites();
+    if (PendingPoolWriteCovers(address, end, seq)) {
+        return;
+    }
     RemovePendingPoolWritesWithin(address, end);
     DropPendingInlineBytes(address, end);
     if (!pending_pool_writes.empty()) {

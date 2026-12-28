@@ -11,21 +11,30 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
-#include "common/game_presets.h"
 #include "common/loading_signal.h"
 #include "common/logging.h"
 #include "common/scope_exit.h"
 #include "video_core/renderer_vulkan/nvn/nvn_debug.h"
+#include "video_core/renderer_vulkan/nvn/nvn_memory_policy.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_impl.h"
-#include "video_core/renderer_vulkan/nvn/nvn_storage_pressure.h"
 
 namespace Vulkan::Nvn {
 
-bool AllowSpeculativeLibraryWarmup(u64 title_id, const Device& device) {
-    constexpr u64 LIMITED_VRAM = u64{8} << 30;
-    return title_id != Settings::MarioKartWorldProgramId || !device.IsNvidia() ||
-           device.GetMainHeapSize() > LIMITED_VRAM;
+namespace {
+bool LibraryMemoryFull(const Device& device, const Device::DeviceMemoryPressure& memory) {
+    const bool limited =
+        MemoryPolicy::Limited(device.GetMainHeapSize(), memory.budget, false);
+    return MemoryPolicy::Pressure(memory.budget, memory.occupied, memory.replay_allocator_slack,
+                                  limited)
+               .excess != 0;
+}
+}
+
+bool AllowSpeculativeLibraryWarmup(const Device& device) {
+    return device.GetMainHeapSize() > MemoryPolicy::LIMITED_ENTER ||
+           !LibraryMemoryFull(device, device.GetDeviceMemoryPressure());
 }
 
 namespace {
@@ -36,6 +45,60 @@ struct WarmupChoiceTimes {
 WarmupChoiceTimes warmup_choice_times;
 
 constexpr std::chrono::milliseconds SLOW_WARMUP{100};
+
+class BufferFetchOracle final : public TextureOracle {
+public:
+    TextureInfo Query(u32 stage, const VC::NvnHandleRecord& record) const override {
+        TextureInfo info;
+        if (!fetches || std::ranges::any_of(*fetches, [&](const TextureQuery& fetch) {
+                return fetch.stage == stage && fetch.record.bank == record.bank &&
+                       fetch.record.offset == record.offset;
+            })) {
+            info.type = Shader::TextureType::Buffer;
+        }
+        return info;
+    }
+
+    template <typename Stages>
+    [[nodiscard]] bool LimitToFetches(const Stages& stages) {
+        std::vector<TextureQuery> found;
+        bool other_types = false;
+        for (const auto& stage : stages) {
+            if (!stage.record) {
+                continue;
+            }
+            for (const TextureQuery& query : stage.record->queries) {
+                if ((query.reads & VC::TextureRead::IsBuffer) != 0) {
+                    found.push_back(query);
+                } else if ((query.reads & VC::TextureRead::Type) != 0) {
+                    other_types = true;
+                }
+            }
+        }
+        if (!other_types) {
+            return false;
+        }
+        fetches = std::move(found);
+        return true;
+    }
+
+private:
+    std::optional<std::vector<TextureQuery>> fetches;
+};
+
+template <typename Input, typename Output, typename Translate>
+bool TranslateWithGuessedTextures(Input input, Output& translated, Translate&& translate) {
+    BufferFetchOracle oracle;
+    input.oracle = &oracle;
+    if (!translate(input, translated)) {
+        return false;
+    }
+    if (!oracle.LimitToFetches(translated.stages)) {
+        return true;
+    }
+    translated = {};
+    return translate(input, translated);
+}
 
 s64 Milliseconds(std::chrono::steady_clock::duration time) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(time).count();
@@ -171,7 +234,7 @@ size_t PipelineCache::Impl::WarmWorkerLimit() const {
 bool PipelineCache::Impl::MayWarmPrograms() const {
     return warm_workers && options.prefetch_graphics &&
            (loader_done.load() || loaded_recipes_done.load()) && !stopping.load() &&
-           AllowSpeculativeLibraryWarmup(options.title_id, device) && !ShaderLog::Enabled() &&
+           AllowSpeculativeLibraryWarmup(device) && !ShaderLog::Enabled() &&
            Debug::Get().dump_spirv.empty();
 }
 
@@ -366,11 +429,13 @@ std::optional<Disk::ContentId> PipelineCache::Impl::CompileComputeAhead(
     const VC::NvnEnvironmentOptions environment{};
     TranslateInput input;
     input.purpose = TranslateInput::Purpose::ProgramHint;
-    input.oracle = &DEFAULT_ORACLE;
     input.environment = &environment;
     input.programs[STAGE_COMPUTE] = &program;
     TranslateOutput translated;
-    if (!Translate(input, translated) || stopping.load()) {
+    if (!TranslateWithGuessedTextures(
+            input, translated,
+            [this](const TranslateInput& in, TranslateOutput& out) { return Translate(in, out); }) ||
+        stopping.load()) {
         return std::nullopt;
     }
     const StageArtifact& stage = translated.stages[STAGE_COMPUTE];
@@ -448,9 +513,7 @@ bool PipelineCache::Impl::MayCompileLibraryProgram(size_t index) const {
 
 void PipelineCache::Impl::CheckLibraryMemory() {
     const auto memory = device.GetDeviceMemoryPressure();
-    const bool full =
-        MeasureStoragePressure(memory.budget, memory.occupied, memory.replay_allocator_slack)
-            .excess != 0;
+    const bool full = LibraryMemoryFull(device, memory);
     if (library_paused.exchange(full) == full) {
         return;
     }
@@ -596,7 +659,6 @@ bool PipelineCache::Impl::WarmProgram(const ProgramWarmup::Work& work, bool may_
     }
     TranslateInput input;
     input.purpose = TranslateInput::Purpose::ProgramHint;
-    input.oracle = &DEFAULT_ORACLE;
     input.translation = &translation;
     for (u32 stage = 0; stage < GRAPHICS_STAGE_COUNT; ++stage) {
         if (work.stages[stage].hash) {
@@ -617,11 +679,26 @@ bool PipelineCache::Impl::WarmProgram(const ProgramWarmup::Work& work, bool may_
     bool wrong_guess = false;
     {
         const TranslationHold hold{*this, key};
-        set = FindShaderSet(key, DEFAULT_ORACLE);
+        set = [&]() -> std::shared_ptr<ShaderSet> {
+            std::scoped_lock lock{translation_mutex};
+            const auto it = translations.find(key);
+            if (it == translations.end()) {
+                return nullptr;
+            }
+            const auto found = std::ranges::find_if(it->second, [&](const auto& candidate) {
+                BufferFetchOracle guess;
+                (void)guess.LimitToFetches(candidate->translated.stages);
+                return candidate->StateMatches(key.state) && candidate->QueriesMatch(guess);
+            });
+            return found == it->second.end() ? nullptr : *found;
+        }();
         if (!set) {
             TranslateOutput translated;
             const auto start = std::chrono::steady_clock::now();
-            const bool translates = Translate(input, translated);
+            const bool translates = TranslateWithGuessedTextures(
+                input, translated, [this](const TranslateInput& in, TranslateOutput& out) {
+                    return Translate(in, out);
+                });
             warmup_activity.translate_ns += NanosecondsSince(start);
             if (!translates || stopping.load()) {
                 return false;

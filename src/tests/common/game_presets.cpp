@@ -148,19 +148,26 @@ TEST_CASE("Game preset overrides saved settings for the session", "[game_presets
     CheckPreset(*settings, program_id);
 }
 
-TEST_CASE("Only the Mario Kart World preset moves its game to VTX-HLE", "[game_presets]") {
-    auto settings = std::make_unique<Settings::Values>();
-    settings->cpu_accuracy.SetValue(Settings::CpuAccuracy::Accurate);
-    REQUIRE(Settings::ApplyGamePreset(*settings, Settings::MarioKartWorldProgramId, true));
-    CHECK(settings->graphics_path.GetValue() == Settings::GraphicsPath::Hle);
-    CHECK(settings->cpu_accuracy.GetValue() == Settings::CpuAccuracy::Auto);
-    CHECK(settings->graphics_path.GetValue(true) == Settings::GraphicsPath::Emulated);
-    CHECK(settings->cpu_accuracy.GetValue(true) == Settings::CpuAccuracy::Accurate);
-    for (const auto& restore : settings->linkage.restore_functions) {
-        restore();
+TEST_CASE("Mario Kart World, Ocarina of Time and Bananza presets run on VTX-HLE at 60 fps",
+          "[game_presets]") {
+    for (const u64 program_id : {Settings::MarioKartWorldProgramId, Settings::OcarinaOfTimeProgramId,
+                                 Settings::DonkeyKongBananzaProgramId}) {
+        auto settings = std::make_unique<Settings::Values>();
+        settings->cpu_accuracy.SetValue(Settings::CpuAccuracy::Accurate);
+        settings->frame_pacing_mode.SetValue(Settings::FramePacingMode::Target_120);
+        settings->use_speed_limit.SetValue(false);
+        settings->speed_limit.SetValue(200);
+        REQUIRE(settings->graphics_path.GetValue() == Settings::GraphicsPath::Emulated);
+        REQUIRE(Settings::ApplyGamePreset(*settings, program_id, true));
+        CHECK(settings->graphics_path.GetValue() == Settings::GraphicsPath::Hle);
+        CHECK(settings->cpu_accuracy.GetValue() == Settings::CpuAccuracy::Auto);
+        CHECK(settings->frame_pacing_mode.GetValue() == Settings::FramePacingMode::Target_60);
+        CHECK(settings->use_speed_limit.GetValue());
+        CHECK(settings->speed_limit.GetValue() == 100);
+        CHECK(settings->graphics_path.GetValue(true) == Settings::GraphicsPath::Emulated);
+        CHECK(settings->frame_pacing_mode.GetValue(true) ==
+              Settings::FramePacingMode::Target_120);
     }
-    REQUIRE(Settings::ApplyGamePreset(*settings, Settings::OcarinaOfTimeProgramId, true));
-    CHECK(settings->graphics_path.GetValue() == Settings::GraphicsPath::Emulated);
 }
 
 TEST_CASE("Donkey Kong Bananza preset uses real GPU time and no memory operation sync",
