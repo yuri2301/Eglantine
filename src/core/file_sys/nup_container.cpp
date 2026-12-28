@@ -841,7 +841,9 @@ private:
                actual == sha256 && out.Commit();
         out.Close();
         std::scoped_lock lock{spill.mutex};
-        spill.file.Close();
+        if (!spill.path.empty()) {
+            spill.file.Close();
+        }
         if (keep) {
             const auto kept = KeptPath();
             std::filesystem::rename(spill.path, kept, ec);

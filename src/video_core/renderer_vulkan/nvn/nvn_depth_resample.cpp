@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <array>
+#include <cstdint>
 #include <span>
 
 #include "video_core/host_shaders/full_screen_triangle_vert_spv.h"
