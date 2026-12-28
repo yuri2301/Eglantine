@@ -14,6 +14,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <random>
 #include <string>
 #include <thread>
@@ -2548,6 +2549,45 @@ TEST_CASE("NVN sparse bind rejection publishes no timeline dependency",
     CHECK_FALSE(queued);
     CHECK(impl.sparse_bind_flights.empty());
     CHECK(impl.SparseSubmitWait().second == 0u);
+}
+
+TEST_CASE("NVN imported chunks: the index finds the chunk a search of all of them finds",
+          "[nvn][import-chunk-index]") {
+    constexpr size_t SLOTS = 64;
+    constexpr size_t SLOT = 256;
+    std::vector<u8> host(SLOTS * SLOT);
+    std::mt19937 random{1228};
+    std::vector<size_t> order(SLOTS);
+    std::iota(order.begin(), order.end(), size_t{0});
+    std::ranges::shuffle(order, random);
+    Nvn::ImportedChunkIndex index;
+    std::vector<std::shared_ptr<Nvn::ImportedChunk>> all;
+    CHECK(index.Find(host.data(), 1) == nullptr);
+    for (const size_t slot : order) {
+        const size_t begin = random() % 3 == 0 ? random() % 64 : 0;
+        const size_t end = random() % 3 == 0 ? SLOT - random() % 64 : SLOT;
+        auto chunk = std::make_shared<Nvn::ImportedChunk>();
+        chunk->host = host.data() + slot * SLOT + begin;
+        chunk->size = end - begin;
+        all.push_back(chunk);
+        index.Add(chunk);
+        u32 wrong = 0;
+        for (u32 i = 0; i < 400; ++i) {
+            const size_t offset = random() % host.size();
+            const u64 size = 1 + random() % (std::min)(host.size() - offset, 2 * SLOT);
+            const u8* const at = host.data() + offset;
+            const auto expected = std::ranges::find_if(all, [&](const auto& candidate) {
+                return at >= candidate->host && at + size <= candidate->host + candidate->size;
+            });
+            wrong += index.Find(at, size) != (expected == all.end() ? nullptr : *expected);
+        }
+        REQUIRE(wrong == 0);
+        REQUIRE(index.Find(chunk->host, chunk->size) == chunk);
+        REQUIRE(index.Find(chunk->host + chunk->size - 1, 1) == chunk);
+        REQUIRE(index.Find(chunk->host + 1, chunk->size) == nullptr);
+    }
+    index.Clear();
+    CHECK(index.Find(all.front()->host, 1) == nullptr);
 }
 
 TEST_CASE("NVN large pools: the backing thread prepares the pages, the first use takes them",

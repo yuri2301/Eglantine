@@ -3,7 +3,10 @@
 
 #pragma once
 
+#include <algorithm>
+#include <memory>
 #include <string>
+#include <vector>
 
 #include "common/common_types.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -49,6 +52,35 @@ struct ImportedChunk {
     Common::HostMemory* pin_memory{};
     const void* pin_host{};
     u64 pin_size{};
+};
+
+class ImportedChunkIndex {
+public:
+    void Add(std::shared_ptr<ImportedChunk> chunk) {
+        const auto at = std::ranges::upper_bound(chunks, chunk->host, {}, &HostOf);
+        chunks.insert(at, std::move(chunk));
+    }
+
+    [[nodiscard]] std::shared_ptr<ImportedChunk> Find(const u8* host, u64 size) const {
+        const auto next = std::ranges::upper_bound(chunks, host, {}, &HostOf);
+        if (next == chunks.begin()) {
+            return nullptr;
+        }
+        const std::shared_ptr<ImportedChunk>& chunk = *std::prev(next);
+        const u64 offset = static_cast<u64>(host - chunk->host);
+        return offset <= chunk->size && size <= chunk->size - offset ? chunk : nullptr;
+    }
+
+    void Clear() noexcept {
+        chunks.clear();
+    }
+
+private:
+    [[nodiscard]] static const u8* HostOf(const std::shared_ptr<ImportedChunk>& chunk) noexcept {
+        return chunk->host;
+    }
+
+    std::vector<std::shared_ptr<ImportedChunk>> chunks;
 };
 
 class HostImporter {

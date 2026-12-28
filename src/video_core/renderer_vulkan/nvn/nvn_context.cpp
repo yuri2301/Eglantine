@@ -863,6 +863,7 @@ Context::Impl::~Impl() {
         }
     }
     import_chunks.clear();
+    import_chunk_index.Clear();
     {
         std::scoped_lock lock{imported_ranges_mutex};
         imported_guest_ranges.clear();

@@ -526,13 +526,7 @@ VkResult Context::Impl::ImportPoolBuffer(Pool& pool, u8* host, std::string& erro
         (reinterpret_cast<uintptr_t>(host) - address) % importer->Alignment() != 0) {
         return per_pool_import();
     }
-    std::shared_ptr<ImportedChunk> chunk;
-    for (const auto& candidate : import_chunks) {
-        if (host >= candidate->host && host + size <= candidate->host + candidate->size) {
-            chunk = candidate;
-            break;
-        }
-    }
+    std::shared_ptr<ImportedChunk> chunk = import_chunk_index.Find(host, size);
     if (!chunk) {
         const std::optional<ChunkWindow> window = ImportWindow(address, size, host);
         if (!window) {
@@ -569,6 +563,7 @@ VkResult Context::Impl::ImportPoolBuffer(Pool& pool, u8* host, std::string& erro
         }
         chunk = std::move(imported);
         import_chunks.push_back(chunk);
+        import_chunk_index.Add(chunk);
         import_chunks_live.fetch_add(1, std::memory_order_relaxed);
         import_chunks_live_bytes.fetch_add(high - low, std::memory_order_relaxed);
         NoteImportedGuestRange(low, high - low);
@@ -586,12 +581,7 @@ VkResult Context::Impl::ImportPoolBuffer(Pool& pool, u8* host, std::string& erro
 }
 
 bool Context::Impl::InImportedChunk(const u8* host, u64 size) const {
-    for (const auto& chunk : import_chunks) {
-        if (host >= chunk->host && host + size <= chunk->host + chunk->size) {
-            return true;
-        }
-    }
-    return false;
+    return import_chunk_index.Find(host, size) != nullptr;
 }
 
 void Context::Impl::EnsureBacking(Pool& pool) {

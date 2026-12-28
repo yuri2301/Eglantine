@@ -1039,6 +1039,7 @@ struct Context::Impl {
     std::atomic<u64> pool_bytes{0};
     std::atomic<u64> pool_slow_logged{0};
     std::vector<std::shared_ptr<ImportedChunk>> import_chunks;
+    ImportedChunkIndex import_chunk_index;
     std::atomic<bool> has_imported_guest_ranges{false};
     mutable std::mutex imported_ranges_mutex;
     std::vector<std::pair<u64, u64>> imported_guest_ranges;
