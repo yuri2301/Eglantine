@@ -243,6 +243,7 @@ add_executable(tests
     nvn/nvn_shader_containers.cpp
     nvn/pass_state.cpp
     nvn/pending_write_index.cpp
+    nvn/image_check_repeats.cpp
     nvn/image_set_memo.cpp
     nvn/input_use.cpp
     nvn/pipeline_cache.cpp

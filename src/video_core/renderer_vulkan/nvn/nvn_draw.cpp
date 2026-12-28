@@ -214,6 +214,7 @@ void DrawContext::OnSegmentBegin(bool keep_shadows) {
     pass_buffer_writes = false;
     pass_reads.Clear();
     binding_repeats.EndPass();
+    image_check_repeats.EndPass();
     descriptors_kept = false;
     pass_has_color = false;
     pass_has_depth = false;
@@ -1550,6 +1551,7 @@ bool DrawContext::BeginPass(bool read_only_depth) {
         }
     }
     ++counters.pass_begins;
+    Common::FrameStats::Count(Common::FrameStats::Counter::Passes, 1);
     if (VideoCommon::Nvn::TimestampTraceEnabled()) {
         resources.TracePass(extent.width, extent.height);
     }
@@ -1620,12 +1622,16 @@ void DrawContext::EndPass(BreakCause cause) {
         }
         ++counters.pass_breaks;
         ++counters.break_causes[static_cast<size_t>(cause)];
+        if (SplitsPassForDraw(cause)) {
+            Common::FrameStats::Count(Common::FrameStats::Counter::PassSplits, 1);
+        }
         host->HostMarkPassWritten(had_color, had_depth, had_shader);
         if (pass_reads.AnyOrdered()) {
             host->HostMarkWritten();
         }
         pass_reads.Clear();
         binding_repeats.EndPass();
+        image_check_repeats.EndPass();
         descriptors_kept = false;
         bound_pipeline = VK_NULL_HANDLE;
         bound_state.Reset();

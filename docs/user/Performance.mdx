@@ -183,6 +183,18 @@ time the replay thread took to watch game memory pages for writes. `repeat_check
 and buffer ranges of one draw in 64 when the draw before it was in the same render pass, and
 `repeat_same` how many of those the draw before it also used.
 
+The `images_` columns say how often the replay thread checks the same textures again. They cover about
+one texture set in eight. `images_checked` counts the images of these sets, and the next five columns
+divide them: `images_same_pass` were checked before in the same render pass and did not change since,
+`images_other_pass` were checked before in the same command buffer but in another pass,
+`images_changed` changed since the last check, `images_new_set` belong to a set that the command buffer
+did not use before, and `images_written` belong to a set that the shader can also write.
+
+`passes` counts render passes, and `pass_splits` counts the passes that ended because the next draw
+needed an upload, a copy or a layout change. `barriers`, `dispatches` and `uploads` count barriers
+recorded for the encode thread, compute dispatches and texture uploads. `pool_writes` counts GPU
+writes to game memory, and `cpu_writes` counts the writes by the CPU that the game reported.
+
 On Windows the last columns describe the GPU, measured every two seconds. `gpu_busy_pct` is the
 share of the time in which the GPU worked on the game, from Eglantine's own GPU time stamps on the
 NVN (VTX-HLE) path. `gpu_clock_mhz` is the GPU clock, and `gpu_overlay_pct` is the GPU value of the

@@ -29,6 +29,7 @@
 #include "video_core/renderer_vulkan/nvn/nvn_camera_motion.h"
 #include "video_core/renderer_vulkan/nvn/nvn_barrier_track.h"
 #include "video_core/renderer_vulkan/nvn/nvn_binding_repeats.h"
+#include "video_core/renderer_vulkan/nvn/nvn_image_check_repeats.h"
 #include "video_core/renderer_vulkan/nvn/nvn_debug.h"
 #include "video_core/nvn/record.h"
 #include "video_core/nvn/shader/nvn_driver_layout.h"
@@ -1027,6 +1028,10 @@ private:
     [[nodiscard]] bool WritesOrderedPassReads(const DrawPlan& plan);
     void NotePassReads(const DrawPlan& plan, size_t first_range = 0);
     BindingRepeats binding_repeats;
+    ImageCheckRepeats image_check_repeats;
+    [[nodiscard]] u64 ImageCheckState(const Storage& storage) const;
+    void CompareImageChecks(const DrawPlan& plan);
+    void KeepImageChecks(const DrawPlan& plan);
     void NoteIndirectReads(const BufferRef* args, u64 args_size, const BufferRef* count);
     bool targets_dirty{true};
     bool pipeline_dirty{true};

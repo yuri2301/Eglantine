@@ -310,6 +310,7 @@ add_library(video_core STATIC
     renderer_vulkan/nvn/nvn_handle_storage_memo.h
     renderer_vulkan/nvn/nvn_host_import.cpp
     renderer_vulkan/nvn/nvn_host_import.h
+    renderer_vulkan/nvn/nvn_image_check_repeats.h
     renderer_vulkan/nvn/nvn_image_set_memo.h
     renderer_vulkan/nvn/nvn_impl.h
     renderer_vulkan/nvn/nvn_memory_policy.h

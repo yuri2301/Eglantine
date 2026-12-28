@@ -2806,6 +2806,43 @@ bool DrawContext::RepeatsDescriptors(const GraphicsPipeline& active, const DrawP
         });
 }
 
+u64 DrawContext::ImageCheckState(const Storage& s) const {
+    const bool indexed = s.pool_index != nullptr && s.pool_index_epoch == impl.storage_index_epoch;
+    u64 state = ImageCheckRepeats::Mix(
+        s.view_epoch, u64{s.contents_valid} | u64{s.force_upload} << 1 |
+                          u64{s.pending_unrestricted_formats} << 2 | u64{s.sparse != nullptr} << 3 |
+                          u64{s.scale_owner != nullptr} << 4 | u64{bool(s.image)} << 5 |
+                          u64{indexed} << 6 | static_cast<u64>(s.scale_state) << 8 |
+                          static_cast<u64>(s.current_layout) << 32);
+    for (const u64 value :
+         {s.last_used_seq, s.checked_seq, s.linear_writeback_seq, s.gpu_write_gen, s.pool_gen_seen,
+          indexed ? static_cast<const Context::Impl::PoolIndex*>(s.pool_index)->write_gen : 0}) {
+        state = ImageCheckRepeats::Mix(state, value);
+    }
+    return state;
+}
+
+void DrawContext::CompareImageChecks(const DrawPlan& plan) {
+    using Common::FrameStats::Counter;
+    using Result = ImageCheckRepeats::Result;
+    const Result result = image_check_repeats.Compare(
+        plan, host->HostFlight().seq, [&](const Storage& s) { return ImageCheckState(s); });
+    if (result == Result::NotSampled) {
+        return;
+    }
+    const Counter counter = result == Result::SamePass    ? Counter::ImagesSamePass
+                            : result == Result::OtherPass ? Counter::ImagesOtherPass
+                            : result == Result::Changed   ? Counter::ImagesChanged
+                            : result == Result::NewSet    ? Counter::ImagesNewSet
+                                                          : Counter::ImagesWritten;
+    Common::FrameStats::Count(Counter::ImagesChecked, plan.images.size());
+    Common::FrameStats::Count(counter, plan.images.size());
+}
+
+void DrawContext::KeepImageChecks(const DrawPlan& plan) {
+    image_check_repeats.Keep(plan, [&](const Storage& s) { return ImageCheckState(s); });
+}
+
 bool DrawContext::RepeatedDrawStaysInPass(DrawPlan& plan) {
     if (!pass_open || pass_read_only_depth) {
         return false;
@@ -2829,6 +2866,10 @@ bool DrawContext::RepeatedDrawStaysInPass(DrawPlan& plan) {
         }
     }
     NotePassReads(plan, kept_ranges);
+    if (Common::FrameStats::Enabled()) {
+        CompareImageChecks(plan);
+        KeepImageChecks(plan);
+    }
     return true;
 }
 
@@ -2838,6 +2879,7 @@ bool DrawContext::PrepareOutsidePass(DrawPlan& plan) {
     Common::FrameStats::Count(Common::FrameStats::Counter::DrawRanges, plan.ranges.size());
     const bool count_repeats = plan.graphics && Common::FrameStats::Enabled();
     if (count_repeats) {
+        CompareImageChecks(plan);
         binding_repeats.NextDraw();
         const BindingRepeats::Result repeats = binding_repeats.Compare(plan);
         if (repeats.checked != 0) {
@@ -3168,6 +3210,7 @@ bool DrawContext::PrepareOutsidePass(DrawPlan& plan) {
     }
     if (count_repeats) {
         binding_repeats.Keep(plan);
+        KeepImageChecks(plan);
     }
     return true;
 }

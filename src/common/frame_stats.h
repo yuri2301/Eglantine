@@ -110,6 +110,19 @@ enum class Counter : u32 {
     PageArm,
     RepeatChecked,
     RepeatSame,
+    ImagesChecked,
+    ImagesSamePass,
+    ImagesOtherPass,
+    ImagesChanged,
+    ImagesNewSet,
+    ImagesWritten,
+    Passes,
+    PassSplits,
+    Barriers,
+    Dispatches,
+    Uploads,
+    PoolWrites,
+    CpuWrites,
     Count,
 };
 
@@ -137,7 +150,9 @@ constexpr std::array<const char*, static_cast<size_t>(GpuGauge::Count)> GpuGauge
 
 constexpr std::array<const char*, static_cast<size_t>(Counter::Count)> CounterNames{
     "draws", "draw_images", "draw_ranges", "gpu_busy_us", "gpu_span_us", "page_arm_us",
-    "repeat_checked", "repeat_same",
+    "repeat_checked", "repeat_same", "images_checked", "images_same_pass", "images_other_pass",
+    "images_changed", "images_new_set", "images_written", "passes", "pass_splits", "barriers",
+    "dispatches", "uploads", "pool_writes", "cpu_writes",
 };
 
 namespace Detail {

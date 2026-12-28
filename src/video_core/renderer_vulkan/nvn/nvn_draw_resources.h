@@ -163,6 +163,10 @@ enum class BreakCause : u32 {
     Count,
 };
 
+[[nodiscard]] constexpr bool SplitsPassForDraw(BreakCause cause) {
+    return cause >= BreakCause::FeedbackCopy && cause <= BreakCause::InlineUpdate;
+}
+
 [[nodiscard]] constexpr const char* BreakCauseName(BreakCause cause) {
     switch (cause) {
     case BreakCause::SetRenderTargets:

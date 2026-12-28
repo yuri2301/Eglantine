@@ -1923,6 +1923,7 @@ void Recorder::UploadRange(Pool& pool, u64 offset, u64 size) {
 void Recorder::NotePoolWrite(Pool& pool, u64 offset, u64 size, bool invalidate_mirror,
                              u64 row_bytes, u64 row_stride, u32 row_count,
                              bool host_timestamp_write, bool direct_imported) {
+    Common::FrameStats::Count(Common::FrameStats::Counter::PoolWrites, 1);
     impl.NoteNonInlinePoolWrite(pool.address + offset, size, flight.seq);
     if (impl.mario_kart_world && (pool.flags & PoolFlag::Physical) != 0 &&
         !impl.sparse_virtual_pools.empty()) {
@@ -2910,6 +2911,7 @@ void Recorder::ResumeGpuSpan() {
 
 void Recorder::UploadStorage(Storage& s) {
     const Common::FrameStats::Scope stall{Common::FrameStats::Cause::TextureUpload};
+    Common::FrameStats::Count(Common::FrameStats::Counter::Uploads, 1);
     const bool again = s.origin != StorageOrigin::None || s.force_upload;
     s.force_upload = false;
     s.force_check = false;
@@ -3429,6 +3431,7 @@ void Recorder::SyncSparse(Storage& s, bool will_overwrite) {
         return;
     }
     const Common::FrameStats::Scope stall{Common::FrameStats::Cause::TextureUpload};
+    Common::FrameStats::Count(Common::FrameStats::Counter::Uploads, 1);
     SparseBacking::Uploads uploads;
     {
         const Common::FrameStats::Scope bind{Common::FrameStats::Cause::UploadBind};
@@ -8165,6 +8168,9 @@ bool Recorder::RecordList(std::span<const u64> list, size_t start, size_t& stop,
         std::optional<Common::FrameStats::Scope> op_timing;
         if (const auto cause = ReplayCauseOf(op)) {
             op_timing.emplace(*cause);
+        }
+        if (op == VC::Op::Dispatch) {
+            Common::FrameStats::Count(Common::FrameStats::Counter::Dispatches, 1);
         }
         if (flight.gpu_prof) {
             flight.gpu_prof->MarkOp(Cmd(), header->op, draw.PassOpen());
