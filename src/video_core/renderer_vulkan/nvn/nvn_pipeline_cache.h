@@ -140,6 +140,16 @@ struct DynamicFixedState {
     VkProvokingVertexModeEXT provoking_vertex_mode{VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT};
     u32 patch_control_points{1};
     [[nodiscard]] bool operator==(const DynamicFixedState&) const = default;
+
+    [[nodiscard]] bool WritesStencil(u32 front_write_mask, u32 back_write_mask) const noexcept {
+        const auto writes = [](const StencilFace& face, u32 write_mask) {
+            return write_mask != 0 &&
+                   (face.fail != VK_STENCIL_OP_KEEP || face.pass != VK_STENCIL_OP_KEEP ||
+                    face.depth_fail != VK_STENCIL_OP_KEEP);
+        };
+        return stencil_test_enable &&
+               (writes(front, front_write_mask) || writes(back, back_write_mask));
+    }
 };
 
 struct DynamicBlendState {

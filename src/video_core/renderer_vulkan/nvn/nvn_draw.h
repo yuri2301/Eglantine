@@ -656,6 +656,7 @@ private:
     [[nodiscard]] bool TargetOverlapsView(const Storage& storage, const ViewKey& key) const;
     void RecordFeedbackCopies(DrawPlan& plan);
     void PruneFreshFeedback(DrawPlan& plan);
+    void PruneUnchangedFeedback(DrawPlan& plan);
     void FlushInlineUpdates();
 
     [[nodiscard]] std::optional<VkDescriptorBufferInfo> SnapshotUniform(size_t index, u64 address,

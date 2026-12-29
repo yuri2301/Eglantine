@@ -3122,3 +3122,14 @@ that EARLIER DRAWS OF THE SAME EPOCH wrote: the hardware gives no order for that
 texture cache is not coherent with ROP writes), and a game that needs it issues a Barrier, which bumps
 the epoch. Counters: `feedback_copy: skipped (...)`, `...overlaps an attached subresource` / `disjoint`
 (EDEN_NX2_NVN_FEEDBACK_LOG=1 logs the first 40 with the sampled view and the attached levels).
+
+`PruneUnchangedFeedback` also keeps a copy across epochs and submissions when the source is not a target of
+the draw and nothing wrote it since the copy. `Storage::content_gen` counts possible writes: it is raised
+when an image goes to a layout that allows writes (transfer destination, attachment, general), when its
+image is replaced, and when a submission is dropped. Sparse textures are always copied again. Age of
+Imprisonment binds one 8x8 2D texture where its shaders read a cube, a 3D and a 1D texture: it was copied
+about 30 times per frame, and each copy split a pass (tests `[feedback-contents]`).
+
+A depth target that a draw samples stays attached read-only when the draw writes neither depth nor
+stencil. An enabled stencil test counts as a write only if a face has a write mask and an operation other
+than keep (`DynamicFixedState::WritesStencil`).

@@ -1091,7 +1091,8 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
             return false;
         }
         const auto state = MakeDynamicFixedState(fixed);
-        return !state.depth_write_enable && !state.stencil_test_enable &&
+        return !state.depth_write_enable &&
+               !state.WritesStencil(stencil[0].write_mask, stencil[1].write_mask) &&
                std::ranges::none_of(layout.bindings, [](const VC::DescriptorBinding& binding) {
                    return binding.is_written;
                });
@@ -2629,7 +2630,8 @@ void DrawContext::RecordFeedbackCopies(DrawPlan& plan) {
                                       {regions.data(), layers});
             host->HostMarkTransferWritten();
             if (DrawResources::Scratch* record = resources.FindScratch(scratch)) {
-                record->copied.Record(copy.source, this, render_target_epoch.value, {0, 1, 0, 1});
+                record->copied.Record(copy.source, this, render_target_epoch.value, {0, 1, 0, 1},
+                                      source.sparse ? 0 : source.content_gen);
             }
             ++counters.placeholder_copies;
             continue;
@@ -2657,7 +2659,8 @@ void DrawContext::RecordFeedbackCopies(DrawPlan& plan) {
         host->HostMarkTransferWritten();
         if (DrawResources::Scratch* record = resources.FindScratch(scratch)) {
             record->copied.Record(copy.source, this, render_target_epoch.value,
-                                  {copy.level, copy.levels, copy.layer, copy.layers});
+                                  {copy.level, copy.levels, copy.layer, copy.layers},
+                                  source.sparse ? 0 : source.content_gen);
         }
         ++counters.feedback_copies;
         ++((source.host.depth || source.host.stencil) ? counters.feedback_depth
@@ -2667,6 +2670,26 @@ void DrawContext::RecordFeedbackCopies(DrawPlan& plan) {
         }
         source.feedback_epoch = render_target_epoch.value;
     }
+}
+
+void DrawContext::PruneUnchangedFeedback(DrawPlan& plan) {
+    std::erase_if(plan.feedback, [&](const DrawPlan::FeedbackCopy& copy) {
+        const DrawResources::Scratch* record = resources.FindScratch(*copy.scratch);
+        const SubresourceSpan wanted =
+            copy.retype_layers != 0 || copy.retype_row
+                ? SubresourceSpan{0, 1, 0, 1}
+                : SubresourceSpan{copy.level, copy.levels, copy.layer, copy.layers};
+        if (!record || copy.scratch->current_layout == VK_IMAGE_LAYOUT_UNDEFINED ||
+            IsBoundTarget(copy.source.get()) ||
+            !record->copied.HoldsContents(copy.source, this, copy.source->content_gen, wanted) ||
+            host->HostNeedsCommands(*copy.source, false)) {
+            return false;
+        }
+        host->HostNoteTouched(copy.source);
+        host->HostNoteTouched(copy.scratch);
+        ++counters.feedback_skipped;
+        return true;
+    });
 }
 
 void DrawContext::PruneFreshFeedback(DrawPlan& plan) {
@@ -2887,6 +2910,7 @@ bool DrawContext::PrepareOutsidePass(DrawPlan& plan) {
             Common::FrameStats::Count(Common::FrameStats::Counter::RepeatSame, repeats.repeated);
         }
     }
+    PruneUnchangedFeedback(plan);
     bool need = false;
     BreakCause cause = BreakCause::FeedbackCopy;
     if (!pass_open && pending_clears.Any()) {

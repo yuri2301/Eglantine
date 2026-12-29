@@ -1243,6 +1243,7 @@ void Recorder::Abort() {
     }
     for (const auto& storage : flight.touched) {
         storage->current_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        ++storage->content_gen;
         impl.NoteBindlessLayoutDirty(*storage);
     }
     impl.ErasePendingPoolWritesForSeq(flight.seq);
@@ -1378,10 +1379,14 @@ void Recorder::PrepareImagesSpan(std::span<const std::pair<Storage*, VkImageLayo
             (barrier.dstAccessMask == ALL_ACCESS) ? ALL_STAGES : ImageLayoutStages(barrier.newLayout);
     }
     for (const auto& [storage, layout] : images) {
-        if (note_writes && track_writes && (layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL ||
-                             layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL ||
-                             layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL ||
-                             layout == VK_IMAGE_LAYOUT_GENERAL)) {
+        const bool writable = layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL ||
+                              layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL ||
+                              layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL ||
+                              layout == VK_IMAGE_LAYOUT_GENERAL;
+        if (writable) {
+            ++storage->content_gen;
+        }
+        if (note_writes && track_writes && writable) {
             NoteGpuWrite(*storage);
         }
         if (storage->current_layout == layout) {
@@ -4535,6 +4540,7 @@ void Recorder::FinishStandinUpgrade() {
     s.image = std::move(target.image);
     ++s.image_gen;
     s.current_layout = target.current_layout;
+    ++s.content_gen;
     s.device_local = target.device_local;
     s.vram_bytes = target.vram_bytes;
     if (s.cached) {

@@ -522,6 +522,25 @@ TEST_CASE("NVN pass state: a mip chain copies the freshly rendered mip, repeat d
     REQUIRE_FALSE(scratch.Serves(replacement, &context_a, epoch.value, all_mips));
 }
 
+TEST_CASE("NVN pass state: a copy of unchanged contents serves later epochs",
+          "[nvn][pass_state][feedback-contents]") {
+    using namespace Vulkan::Nvn;
+    FeedbackSnapshot<int> snapshot;
+    const auto source = std::make_shared<int>(1);
+    const auto other = std::make_shared<int>(1);
+    const int context = 0;
+    const SubresourceSpan slice{0, 1, 0, 1};
+    snapshot.Record(source, &context, 1, slice, 7);
+    CHECK_FALSE(snapshot.Serves(source, &context, 2, slice));
+    CHECK(snapshot.HoldsContents(source, &context, 7, slice));
+    CHECK_FALSE(snapshot.HoldsContents(source, &context, 8, slice));
+    CHECK_FALSE(snapshot.HoldsContents(other, &context, 7, slice));
+    CHECK_FALSE(snapshot.HoldsContents(source, &other, 7, slice));
+    CHECK_FALSE(snapshot.HoldsContents(source, &context, 7, {0, 2, 0, 1}));
+    snapshot.Record(source, &context, 3, slice);
+    CHECK_FALSE(snapshot.HoldsContents(source, &context, 0, slice));
+}
+
 TEST_CASE("NVN pass state: vertex and index bindings", "[nvn][pass_state]") {
     PassBoundState state;
     const auto layout = Handle<VkPipelineLayout>(0x100);
