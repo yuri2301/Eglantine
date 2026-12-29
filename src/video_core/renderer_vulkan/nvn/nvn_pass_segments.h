@@ -120,13 +120,21 @@ public:
     PassSegmentCursor() = default;
     explicit PassSegmentCursor(const std::atomic<const PassSegment*>* first) : link{first} {}
 
+    [[nodiscard]] PassSegmentCursor From(const u64* record) {
+        Seek(record);
+        return *this;
+    }
+
     [[nodiscard]] const PassSegment* At(const u64* record) {
+        const auto* segment = Seek(record);
+        return segment && segment->begin == record ? segment : nullptr;
+    }
+
+private:
+    const PassSegment* Seek(const u64* record) {
         while (link != nullptr) {
             const PassSegment* const segment = link->load(std::memory_order_acquire);
-            if (segment == nullptr || segment->begin > record) {
-                return nullptr;
-            }
-            if (segment->begin == record) {
+            if (segment == nullptr || segment->begin >= record) {
                 return segment;
             }
             link = &segment->next;
@@ -134,7 +142,6 @@ public:
         return nullptr;
     }
 
-private:
     const std::atomic<const PassSegment*>* link{};
 };
 

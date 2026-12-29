@@ -294,11 +294,13 @@ public:
                                VkImageLayout source_layout, const PixelRect& source_rect,
                                VkFilter filter, const PixelRect& target, bool flip_y = false);
     void Finish(std::span<const VkSemaphore> binary_signals);
-    void SetLookahead(const VC::Submission& submission, size_t list,
-                      const PassSegments* segments = nullptr) {
+    void SetLookahead(const VC::Submission& submission, size_t list_index,
+                      const PassSegments* upcoming_segments = nullptr) {
         lookahead_submission = &submission;
-        lookahead_list = list;
-        pass_segments = segments;
+        lookahead_list = list_index;
+        pass_segments = upcoming_segments
+                            ? upcoming_segments->CursorOf(list_index, submission.lists[list_index])
+                            : PassSegmentCursor{};
     }
 
     Context::Impl& HostImpl() override {
@@ -460,8 +462,9 @@ public:
                                                  : std::span<const u64>{};
     }
     PassSegmentCursor HostPassSegments() override {
-        return pass_segments != nullptr ? pass_segments->CursorOf(lookahead_list, current_list)
-                                        : PassSegmentCursor{};
+        return next_record < current_list.size()
+                   ? pass_segments.From(current_list.data() + next_record)
+                   : PassSegmentCursor{};
     }
     std::span<const std::vector<u64>> HostFollowingLists() override {
         if (lookahead_submission == nullptr) {
@@ -1080,7 +1083,7 @@ private:
     std::vector<std::pair<VkBuffer, u64>> deferred_zero;
     const VC::Submission* lookahead_submission{};
     size_t lookahead_list{0};
-    const PassSegments* pass_segments{};
+    PassSegmentCursor pass_segments;
     std::span<const u64> current_list;
     size_t next_record{0};
     bool finished{false};

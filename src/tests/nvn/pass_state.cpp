@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstdint>
 #include <cstring>
@@ -710,6 +711,7 @@ TEST_CASE("NVN vertex staging: segments scanned ahead give the same scan", "[nvn
         lists[0] = list.words;
         Vulkan::Nvn::PassSegments segments{lists, NO_INDICES};
         segments.Run(KeepsPass);
+        auto cursor = segments.CursorOf(0, lists[0]);
         for (const size_t start : starts) {
             const auto records = std::span<const u64>{lists[0]}.subspan(start);
             const std::array<VC::BufferRange, 1> bound{{{0x50000, 0x80}}};
@@ -720,7 +722,7 @@ TEST_CASE("NVN vertex staging: segments scanned ahead give the same scan", "[nvn
             Vulkan::Nvn::ScanPassVertexRanges(records, bound, limits, NO_INDICES,
                                               Vulkan::Nvn::SpanWindow{KeepsPass}, ahead,
                                               Vulkan::Nvn::ScanEveryRange{},
-                                              segments.CursorOf(0, lists[0]));
+                                              cursor.From(records.data()));
             REQUIRE(ahead.draws == plain.draws);
             REQUIRE(ahead.end == plain.end);
             REQUIRE(ahead.bytes == plain.bytes);
@@ -734,6 +736,32 @@ TEST_CASE("NVN vertex staging: segments scanned ahead give the same scan", "[nvn
         CHECK(segments.CursorOf(1, lists[0]).At(lists[0].data()) == nullptr);
         CHECK(segments.CursorOf(0, list.words).At(list.words.data()) == nullptr);
     }
+}
+
+TEST_CASE("NVN vertex staging: speculative scans do not advance replay past later publications",
+          "[nvn][pass_state]") {
+    using Vulkan::Nvn::PassSegment;
+    using Vulkan::Nvn::PassSegmentCursor;
+    std::array<u64, 8> words{};
+    PassSegment first{.begin = words.data(), .end = words.data() + 2};
+    PassSegment second{.begin = words.data() + 3, .end = words.data() + 5};
+    PassSegment third{.begin = words.data() + 5, .end = words.data() + 7};
+    std::atomic<const PassSegment*> head{};
+    PassSegmentCursor replay{&head};
+    CHECK(replay.From(first.begin).At(first.begin) == nullptr);
+    head.store(&first, std::memory_order_release);
+    auto ahead = replay.From(first.begin);
+    CHECK(ahead.At(first.begin) == &first);
+    CHECK(ahead.At(second.begin) == nullptr);
+    first.next.store(&second, std::memory_order_release);
+    second.next.store(&third, std::memory_order_release);
+    CHECK(ahead.At(third.begin) == &third);
+    CHECK(replay.From(first.begin).At(first.begin) == &first);
+    CHECK(replay.From(first.end).At(first.end) == nullptr);
+    CHECK(replay.From(second.begin).At(second.begin) == &second);
+    CHECK(replay.From(third.begin).At(third.begin) == &third);
+    PassSegmentCursor resumed{&head};
+    CHECK(resumed.From(second.begin).At(second.begin) == &second);
 }
 
 TEST_CASE("NVN vertex staging: a scan ahead stops before its records go away",
