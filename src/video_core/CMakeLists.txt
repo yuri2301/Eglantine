@@ -389,6 +389,7 @@ add_library(video_core STATIC
     renderer_vulkan/nvn/nvn_write_back.h
     renderer_vulkan/pipeline_cache_dir.cpp
     renderer_vulkan/pipeline_cache_dir.h
+    renderer_vulkan/pipeline_budget.h
     renderer_vulkan/pipeline_helper.h
     renderer_vulkan/pipeline_optimization.h
     renderer_vulkan/pipeline_statistics.cpp

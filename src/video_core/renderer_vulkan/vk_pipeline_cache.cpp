@@ -66,6 +66,7 @@
 #include "video_core/renderer_vulkan/legends_za_padding.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
 #include "video_core/renderer_vulkan/pipeline_cache_dir.h"
+#include "video_core/renderer_vulkan/pipeline_budget.h"
 #include "video_core/renderer_vulkan/pipeline_helper.h"
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
 #include "video_core/renderer_vulkan/vertex_repack.h"
@@ -2357,20 +2358,14 @@ void PipelineCache::EvictUnusedPipelines() {
     if (frame_count <= EvictAfterFrames) {
         return;
     }
-    static const size_t retention_limit = []() -> size_t {
 #ifdef __ANDROID__
-        return 0;
+    constexpr size_t keep_limit = 0;
 #else
-        constexpr u64 EstimatedBytesPerPipeline = 512 * 1024;
-        const u64 ram = Common::GetMemInfo().TotalPhysicalMemory;
-        if (ram < (u64{15} << 30) || !Common::EnvGate("EDEN_NX2_PIPELINE_BUDGET")) {
-            return 0;
-        }
-        return static_cast<size_t>(std::min<u64>(ram / 16, u64{2} << 30) /
-                                   EstimatedBytesPerPipeline);
+    static const u64 budget_ram = Common::EnvGate("EDEN_NX2_PIPELINE_BUDGET")
+                                      ? Common::GetMemInfo().TotalPhysicalMemory
+                                      : 0;
+    const size_t keep_limit = PipelineBudget(budget_ram, Common::MemoryIsLow());
 #endif
-    }();
-    const size_t keep_limit = retention_limit != 0 && !Common::MemoryIsLow() ? retention_limit : 0;
     const u64 cutoff = frame_count - EvictAfterFrames;
     const bool keep_preloaded =
         VideoCommon::Nx2Perf::On(VideoCommon::Nx2Perf::Opt::PipelineKeepPreloaded);

@@ -9,13 +9,16 @@
 #include <iterator>
 #include <mutex>
 #include <numeric>
+#include <span>
 #include <sstream>
 #include <thread>
+#include <utility>
 #include <fmt/chrono.h>
 #include <fmt/ranges.h>
 #include "common/fs/file.h"
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
+#include "common/logging.h"
 #include "common/settings.h"
 #include "core/perf_stats.h"
 
@@ -102,6 +105,41 @@ std::vector<double> PerfStats::GetRecentFrameTimes(Clock::duration span) const {
 
 void PerfStats::EndGameFrame() {
     game_frames.fetch_add(1, std::memory_order_relaxed);
+
+    std::scoped_lock lock{object_mutex};
+    const auto now = Clock::now();
+    const auto previous = std::exchange(previous_game_frame, now);
+    if (previous == Clock::time_point{}) {
+        return;
+    }
+    game_frame_times[game_frame_count++] =
+        std::chrono::duration<double, std::milli>(now - previous).count();
+    if (game_frame_count < GameFrameWindow) {
+        return;
+    }
+    game_frame_count = 0;
+    const FrameTimeSummary summary = SummarizeFrameTimes(game_frame_times);
+    LOG_INFO(Core,
+             "Game frames: last {} at {:.1f} fps; p50 {:.1f}, p90 {:.1f}, p99 {:.1f}, max {:.1f} ms",
+             GameFrameWindow, summary.fps, summary.p50, summary.p90, summary.p99, summary.max);
+}
+
+FrameTimeSummary SummarizeFrameTimes(std::span<double> frame_times_ms) {
+    if (frame_times_ms.empty()) {
+        return {};
+    }
+    std::ranges::sort(frame_times_ms);
+    const double total = std::accumulate(frame_times_ms.begin(), frame_times_ms.end(), 0.0);
+    const auto at = [&](std::size_t percent) {
+        return frame_times_ms[(frame_times_ms.size() - 1) * percent / 100];
+    };
+    return {
+        .fps = total > 0.0 ? 1000.0 * static_cast<double>(frame_times_ms.size()) / total : 0.0,
+        .p50 = at(50),
+        .p90 = at(90),
+        .p99 = at(99),
+        .max = frame_times_ms.back(),
+    };
 }
 
 double PerfStats::GetMeanFrametime() const {

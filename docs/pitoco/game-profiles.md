@@ -261,3 +261,10 @@ The route differed between rows, so this is a trend, not a benchmark.
 - **Closing the window:** the shaders are saved about 6 s after the request. Freeing the game's memory then took 10 to 25 s more, and the window looked stuck. Pitoco now exits 1.5 s after the shaders are saved (`ExitOnceShadersAreSaved`). When they are not saved in time, it waits up to 20 s longer before it gives up; before, it could exit without saving them.
 - **Open:** one 0.5.8 session with DLSS lost the Vulkan device at a scene start, 20 s after DLSS first ran (log of December 27). The cause is unknown. "AMD FSR" is the fallback.
 - **Saving:** the box that saves the recommended settings to the game's configuration is now ticked by default. Before, accepted settings only lasted for one launch.
+
+## Pokémon Legends: Z-A (0100F43008C44000) on 0.6.0 (December 29)
+
+- **Edition:** the copy starts the original Switch program. The log has no "Switch 2 program" line, unlike Mario Kart World. The Switch 2 program would be 0400F43008C44001. This one therefore has no VTX-HLE path and no DLSS network, and DLSS Replacement has nothing to replace.
+- **Discarded shaders:** memory was low for about 80% of the session. Pitoco then kept no unused pipeline longer than 60 s. In play, 30 to 105 pipelines a minute were built again after being discarded, which cost the GPU thread up to 345 ms a minute and skipped draws. With 16 GB of RAM it now keeps about 1,000 while memory is low (`PipelineBudget`).
+- **Frame times:** this path logged none. `Game frames: last 600 at ...` now gives the rate and the slow frames for every game.
+- **Open:** the picture going sharp and soft. The game's own dynamic resolution and temporal anti-aliasing are likely, but not confirmed.

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstddef>
 #include <mutex>
+#include <span>
 #include <utility>
 #include <vector>
 #include "common/common_types.h"
@@ -63,7 +64,22 @@ private:
 
     std::array<std::pair<Clock::time_point, double>, RecentFrameCount> recent_frames{};
     std::size_t recent_frame_count = 0;
+
+    static constexpr std::size_t GameFrameWindow = 600;
+    std::array<double, GameFrameWindow> game_frame_times{};
+    std::size_t game_frame_count = 0;
+    Clock::time_point previous_game_frame{};
 };
+
+struct FrameTimeSummary {
+    double fps;
+    double p50;
+    double p90;
+    double p99;
+    double max;
+};
+
+[[nodiscard]] FrameTimeSummary SummarizeFrameTimes(std::span<double> frame_times_ms);
 
 class SpeedLimiter {
 public:

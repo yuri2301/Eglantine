@@ -99,6 +99,7 @@ add_executable(tests
     common/zstd_compression.cpp
     input_common/switch2_native.cpp
     core/core_timing.cpp
+    core/perf_stats.cpp
     core/host_wait_margin.cpp
     core/font_merge.cpp
     core/ldn.cpp
@@ -175,6 +176,7 @@ add_executable(tests
     video_core/uniform_stream_reuse.cpp
     video_core/shader_invalidation.cpp
     video_core/vertex_input_cache.cpp
+    video_core/pipeline_budget.cpp
     video_core/pipeline_layout_cache.cpp
     video_core/nx2_backx.cpp
     video_core/descriptor_table.cpp

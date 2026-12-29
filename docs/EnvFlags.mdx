@@ -196,7 +196,7 @@ These have no other page. Names, accepted values and defaults come from the sour
 | `EDEN_NX2_PIPELINE_WORKERS` | `1`–`32` | Number of pipeline build workers. |
 | `EDEN_NX2_TRANSLATION_THREADS` | `1`–`32` | Number of translation workers; defaults to the pipeline worker count. |
 | `EDEN_NX2_SHADER_BUDGET_MS` | Milliseconds, default `24`, minimum `1` | Time budget for shader builds. |
-| `EDEN_NX2_PIPELINE_BUDGET` | On; `0` disables | Limits how many pipelines stay in memory. Applies only with at least 16 GiB of RAM. |
+| `EDEN_NX2_PIPELINE_BUDGET` | On; `0` disables | Limits how many unused pipelines stay in memory, and halves that limit while memory is low. Applies only with at least 15 GiB of RAM. |
 | `EDEN_NX2_PRELOAD_ALL_PIPELINES` | Off; `1` enables | Loads every cached pipeline at start. |
 | `EDEN_NX2_COMPUTE_PRECACHE` | `0` disables | `0` leaves compute shader builds until first use. |
 | `EDEN_NX2_NATIVE_ASYNC` | On; `0` disables | Lets a native draw be skipped while its pipeline is still building. |
