@@ -99,6 +99,7 @@ add_executable(tests
     common/zstd_compression.cpp
     input_common/switch2_native.cpp
     core/core_timing.cpp
+    core/memory_layout.cpp
     core/perf_stats.cpp
     core/host_wait_margin.cpp
     core/font_merge.cpp

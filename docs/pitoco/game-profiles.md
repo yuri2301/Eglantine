@@ -268,3 +268,9 @@ The route differed between rows, so this is a trend, not a benchmark.
 - **Discarded shaders:** memory was low for about 80% of the session. Pitoco then kept no unused pipeline longer than 60 s. In play, 30 to 105 pipelines a minute were built again after being discarded, which cost the GPU thread up to 345 ms a minute and skipped draws. With 16 GB of RAM it now keeps about 1,000 while memory is low (`PipelineBudget`).
 - **Frame times:** this path logged none. `Game frames: last 600 at ...` now gives the rate and the slow frames for every game.
 - **Open:** the picture going sharp and soft. The game's own dynamic resolution and temporal anti-aliasing are likely, but not confirmed.
+
+## Switch 2 games failing to start on 0.6.0 (December 29)
+
+- **Symptom:** Mario Kart World and Ocarina closed during loading, with `host_offset + length <= backing_size` in the log.
+- **Cause:** `ReinitializeIfNecessary` only compared "4 GB" with "more than 4 GB". With Memory Layout at 8 GB, anything started first left an 8 GB buffer, and the 12 GB layout of a Switch 2 game did not replace it. "Start in Home Menu" was on, so the home menu always ran first and failed.
+- **Fix:** the buffer is now made again whenever the layout differs. Without the fix, Memory Layout at 4 GB avoids the crash.
