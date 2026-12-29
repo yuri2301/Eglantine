@@ -910,6 +910,49 @@ struct Rig {
     u64 seq{0};
 };
 
+TEST_CASE("NVN mirror writes retain gaps and merge later overlaps across two pools",
+          "[nvn][mirror][mirror-writes]") {
+    auto vulkan = MakeHeadlessVulkan({.nvn_hle = true});
+    if (!vulkan) {
+        SKIP("no Vulkan device");
+    }
+    Rig rig{*vulkan, false};
+    constexpr size_t word_count = 4096;
+    constexpr u32 untouched = 0xCDCDCDCD;
+    std::array<std::vector<u32>, 2> expected;
+    const std::array<u8*, 2> memory{rig.readback, rig.texture_bytes};
+    constexpr std::array<u64, 2> addresses{Rig::BUFFER_POOL_VA, Rig::TEXTURE_POOL_VA};
+    for (size_t pool = 0; pool < memory.size(); ++pool) {
+        expected[pool].assign(word_count, untouched);
+        std::memcpy(memory[pool], expected[pool].data(), word_count * sizeof(u32));
+    }
+    for (u32 round = 0; round < 2; ++round) {
+        std::vector<u64> list;
+        const auto report = [&](size_t pool, size_t index, u32 value) {
+            Push(list, VC::Op::ReportValue,
+                 VC::ReportValuePayload{.address = addresses[pool] + index * sizeof(u32),
+                                        .value = value});
+            expected[pool][index] = value;
+        };
+        for (u32 i = 0; i < word_count; i += 4) {
+            report(0, i, i + round);
+            report(1, i + 1, i + 10 + round);
+        }
+        report(0, 1, 0x11111111);
+        report(0, 3, 0x33333333);
+        report(0, 2, 0x22222222);
+        report(1, 5, 0x55555555);
+        report(1, 6, 0x66666666);
+        report(1, 7, 0x77777777);
+        report(0, word_count - 1, 0xFFFFFFFF);
+        Run(rig.context, rig.seq, std::move(list));
+        REQUIRE(rig.context.Stats().ops_failed == 0);
+        for (size_t pool = 0; pool < memory.size(); ++pool) {
+            CHECK(std::memcmp(memory[pool], expected[pool].data(), word_count * sizeof(u32)) == 0);
+        }
+    }
+}
+
 bool AllTexels(const std::vector<u8>& texels, u8 r, u8 g, u8 b, u8 a) {
     for (size_t i = 0; i + 3 < texels.size(); i += 4) {
         if (texels[i] != r || texels[i + 1] != g || texels[i + 2] != b || texels[i + 3] != a) {
