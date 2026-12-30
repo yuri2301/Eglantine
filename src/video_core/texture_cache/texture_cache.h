@@ -28,6 +28,7 @@
 
 #include "common/alignment.h"
 #include "common/cityhash.h"
+#include "common/frame_stats.h"
 #include "common/settings.h"
 #include "common/slot_vector.h"
 #include "video_core/control/channel_state.h"
@@ -2974,6 +2975,7 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
         return;
     }
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::TextureUpload};
+    const Common::FrameStats::Scope stall{Common::FrameStats::Cause::TextureUpload};
 
     ResourceTrace::Image("upload-begin", image, image_id.Value());
     image.flags &= ~ImageFlagBits::CpuModified;

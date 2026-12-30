@@ -274,3 +274,11 @@ The route differed between rows, so this is a trend, not a benchmark.
 - **Symptom:** Mario Kart World and Ocarina closed during loading, with `host_offset + length <= backing_size` in the log.
 - **Cause:** `ReinitializeIfNecessary` only compared "4 GB" with "more than 4 GB". With Memory Layout at 8 GB, anything started first left an 8 GB buffer, and the 12 GB layout of a Switch 2 game did not replace it. "Start in Home Menu" was on, so the home menu always ran first and failed.
 - **Fix:** the buffer is now made again whenever the layout differs. Without the fix, Memory Layout at 4 GB avoids the crash.
+
+## Pokémon Legends: Z-A on 0.6.1 (December 30)
+
+- **Symptom:** 29.5 to 30 fps in most windows until about 260 s, then 21 to 27 fps. The median frame stays at 33.3 ms, so the slowdown is separate stalls of 100 to 350 ms.
+- **Not shaders or translation:** one pipeline was built in that stretch, and almost no game code was translated.
+- **RAM:** Windows reported low memory at 31.5 s and never took it back. By 40 s the four guest cores had each prepared about 865,000 blocks of known game code. The same number of blocks from another ARM program takes 404 MiB per core on Linux, so about 1.6 GiB in total. Mario Kart World did it on six cores.
+- **Change:** a core only prepares code after it ran some of the game itself, and all cores stop while memory is short (`ShouldCompileAhead`, `HasSpareMemory`). The code left out is translated when the game reaches it, about 15 µs per block.
+- **Not proven:** that the low memory causes these stalls. The emulated GPU path now logs `[frame] slow present` with texture upload, GPU wait, file read, page faults and free RAM, like VTX-HLE.

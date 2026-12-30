@@ -73,6 +73,9 @@ TEST_CASE("Frame stats: compiles, file reads and memory allocations are always c
     CHECK(AlwaysCounted(Cause::FileRead));
     CHECK(AlwaysCounted(Cause::VramAllocate));
     CHECK(AlwaysCounted(Cause::VramFree));
+    CHECK(AlwaysCounted(Cause::LegacyFence));
+    CHECK(AlwaysCounted(Cause::TextureUpload));
+    CHECK(name(Cause::LegacyFence) == "gpu_wait");
     CHECK(name(Cause::JitCompile) == "jit_compile");
     CHECK(name(Cause::FileRead) == "file_read");
     CHECK(name(Cause::VramFree) == "vram_free");

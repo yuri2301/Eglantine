@@ -17,6 +17,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "common/memory_detect.h"
 #include "core/arm/dynarmic/jit_block_journal.h"
 #include "core/arm/stall_gate.h"
 #include "dynarmic/interface/jit_stats.h"
@@ -89,6 +90,24 @@ struct JournalFile {
 void PushProgram(A64TestEnv& env) {
     env.code_mem = {0x91000400, 0x14000002, 0xd503201f, 0x91000800, 0x14000000};
 }
+}
+
+TEST_CASE("Blocks are compiled ahead only on cores that run the game and with memory to spare",
+          "[dynarmic][jit-ahead]") {
+    using Core::BlocksBeforeCompileAhead;
+    using Core::ShouldCompileAhead;
+    constexpr u64 MiB = u64{1} << 20;
+    constexpr u64 Total = u64{16} << 30;
+    CHECK_FALSE(ShouldCompileAhead(0, true));
+    CHECK_FALSE(ShouldCompileAhead(BlocksBeforeCompileAhead - 1, true));
+    CHECK(ShouldCompileAhead(BlocksBeforeCompileAhead, true));
+    CHECK_FALSE(ShouldCompileAhead(BlocksBeforeCompileAhead, false));
+    CHECK(Common::HasSpareMemory(Total, 3000 * MiB));
+    CHECK_FALSE(Common::HasSpareMemory(Total, 2000 * MiB));
+    CHECK_FALSE(Common::HasSpareMemory(Total, 1000 * MiB));
+    CHECK(Common::HasSpareMemory(0, 0));
+    CHECK(Common::HasSpareMemory(Total, 0));
+    CHECK(Common::ReadMemoryUse().page_faults > 0);
 }
 
 TEST_CASE("Dynarmic runs blocks compiled ahead without compiling on demand", "[dynarmic][jit-ahead]") {

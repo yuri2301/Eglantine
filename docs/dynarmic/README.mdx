@@ -27,6 +27,8 @@ Eglantine records which blocks of a game's main code Dynarmic compiled and compi
 
 While one core translates new code, the other cores stand still. One of them uses that time to translate blocks from the list.
 
+Each guest core has its own translated code, about 400 MiB for 865,000 blocks. A core therefore only compiles ahead after it compiled 256 blocks on demand, so cores the game does not use stay empty. All cores pause while the PC has less than a tenth of its RAM (at least 1 GiB) plus 512 MiB available, and continue when more is free.
+
 `EDEN_NX2_JIT_AHEAD=0` turns this off. `EDEN_NX2_JIT_JOURNAL_DIR` stores the lists in another directory.
 
 ## Alternatives to Dynarmic

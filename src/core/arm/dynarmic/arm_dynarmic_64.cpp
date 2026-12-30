@@ -20,6 +20,7 @@
 
 #include "common/cpu_features.h"
 #include "common/frame_stats.h"
+#include "common/memory_detect.h"
 #include "common/settings.h"
 #include "core/arm/dynarmic/arm_dynarmic.h"
 #include "core/arm/dynarmic/arm_dynarmic_64.h"
@@ -597,6 +598,7 @@ HaltReason ArmDynarmic64::RunThread(Kernel::KThread* thread) {
 
 void DynarmicCallbacks64::CompileBegin() {
     m_parent.m_compile_start = std::chrono::steady_clock::now();
+    ++m_parent.m_compiled_on_demand;
     StallGate* gate = m_parent.m_gate;
     if (gate == nullptr) {
         return;
@@ -647,6 +649,9 @@ void ArmDynarmic64::HelpWhileStalled() {
     if (latest && help(*latest)) {
         return;
     }
+    if (!ShouldCompileAhead(m_compiled_on_demand, Common::SpareMemoryNow())) {
+        return;
+    }
     constexpr u32 LongestSearch = 32;
     for (u32 i = 0; i < LongestSearch; ++i) {
         const auto block = m_journal->Next(m_journal_cursor);
@@ -657,7 +662,8 @@ void ArmDynarmic64::HelpWhileStalled() {
 }
 
 bool ArmDynarmic64::CompileAhead() {
-    if (m_journal == nullptr) {
+    if (m_journal == nullptr ||
+        !ShouldCompileAhead(m_compiled_on_demand, Common::SpareMemoryNow())) {
         return false;
     }
     const auto block = m_journal->Next(m_journal_cursor);

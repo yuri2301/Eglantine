@@ -22,6 +22,7 @@
 #include "common/background_writer.h"
 #include "common/loading_signal.h"
 #include "common/logging.h"
+#include "common/memory_detect.h"
 #include "common/polyfill_thread.h"
 #include "common/thread.h"
 
@@ -89,6 +90,9 @@ struct AlwaysOnState {
     std::array<u64, CauseCount> window_ns{};
     std::vector<u32> window;
     SlowFrameTracker tracker;
+    u64 last_page_faults{};
+    u64 window_page_faults{};
+    u64 window_least_available{~u64{}};
 };
 
 std::string FormatCauses(const std::array<u64, CauseCount>& ns, double divisor) {
@@ -318,10 +322,15 @@ void NoteAlwaysOn(std::chrono::steady_clock::time_point now, u64 present) {
         const u64 total = Detail::g_stall_ns[i].load(std::memory_order_relaxed);
         delta[i] = total - std::exchange(state.last_stall[i], total);
     }
+    const MemoryUse memory = ReadMemoryUse();
+    const u64 page_faults =
+        memory.page_faults - std::exchange(state.last_page_faults, memory.page_faults);
     const auto previous = std::exchange(state.last, now);
     if (!std::exchange(state.started, true)) {
         return;
     }
+    state.window_page_faults += page_faults;
+    state.window_least_available = std::min(state.window_least_available, memory.available);
     const auto to_us = [](auto duration) {
         return std::chrono::duration_cast<std::chrono::microseconds>(duration).count();
     };
@@ -329,9 +338,9 @@ void NoteAlwaysOn(std::chrono::steady_clock::time_point now, u64 present) {
     if (const auto slow =
             state.tracker.Note(frame_us, static_cast<u64>(to_us(now.time_since_epoch())))) {
         LOG_INFO(Core, "[frame] slow present {}: {:.1f} ms (median {:.1f}); ms by cause:{}; {} "
-                       "slow frames not logged",
+                       "page faults, {} MiB RAM free; {} slow frames not logged",
                  present, frame_us / 1000.0, slow->median_us / 1000.0, FormatCauses(delta, 1.0),
-                 slow->unlogged);
+                 page_faults, memory.available >> 20, slow->unlogged);
     }
     for (size_t i = 0; i < CauseCount; ++i) {
         state.window_ns[i] += delta[i];
@@ -342,10 +351,13 @@ void NoteAlwaysOn(std::chrono::steady_clock::time_point now, u64 present) {
     }
     std::sort(state.window.begin(), state.window.end());
     LOG_INFO(Core, "[frame] last {} presents: p50 {:.1f}, p90 {:.1f}, max {:.1f} ms; mean ms per "
-                   "frame by cause:{}",
+                   "frame by cause:{}; {} page faults, {} MiB RAM free at least",
              state.window.size(), Percentile(state.window, 0.50) / 1000.0,
              Percentile(state.window, 0.90) / 1000.0, state.window.back() / 1000.0,
-             FormatCauses(state.window_ns, static_cast<double>(state.window.size())));
+             FormatCauses(state.window_ns, static_cast<double>(state.window.size())),
+             state.window_page_faults, state.window_least_available >> 20);
+    state.window_page_faults = 0;
+    state.window_least_available = ~u64{};
     state.window.clear();
     state.window_ns.fill(0);
 }
@@ -399,6 +411,13 @@ u64 NoteGuestPresent(std::chrono::steady_clock::time_point now) {
         std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count());
     Detail::g_last_present_ns.store(ns, std::memory_order_relaxed);
     return Detail::g_present_count.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
+void OnEmulatedGpuFrame(std::chrono::steady_clock::time_point now) {
+    static std::atomic<u64> frames{};
+    SampleGuest();
+    NoteAlwaysOn(now, frames.fetch_add(1, std::memory_order_relaxed) + 1);
+    StartGpuMonitor();
 }
 
 void OnPresent(std::chrono::steady_clock::time_point now) {

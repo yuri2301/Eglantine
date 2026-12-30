@@ -19,6 +19,12 @@
 
 namespace Core {
 
+constexpr u32 BlocksBeforeCompileAhead = 256;
+
+[[nodiscard]] constexpr bool ShouldCompileAhead(u32 compiled_on_demand, bool spare_memory) {
+    return spare_memory && compiled_on_demand >= BlocksBeforeCompileAhead;
+}
+
 class JitBlockJournal {
 public:
     struct Block {

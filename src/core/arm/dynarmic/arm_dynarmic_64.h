@@ -133,6 +133,7 @@ private:
     std::chrono::steady_clock::time_point m_compile_start{};
     std::shared_ptr<JitBlockJournal> m_journal;
     std::size_t m_journal_cursor{};
+    u32 m_compiled_on_demand{};
 
     std::optional<Dynarmic::A64::Jit> m_jit{};
 

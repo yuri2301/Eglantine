@@ -10,6 +10,7 @@
 #include <array>
 #include <utility>
 
+#include "common/frame_stats.h"
 #include "common/logging.h"
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
 #include "video_core/vulkan_common/vk_enum_string_helper.h"
@@ -47,6 +48,7 @@ VkResult MasterSemaphore::TryWait(u64 tick) {
     if (IsFree(tick)) {
         return VK_SUCCESS;
     }
+    const Common::FrameStats::Scope stall{Common::FrameStats::Cause::LegacyFence};
     if (!semaphore) {
         std::unique_lock lock{wait_mutex};
         fence_cv.wait(lock, [this, tick] { return IsFree(tick) || fence_failure != VK_SUCCESS; });

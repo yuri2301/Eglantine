@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "common/assert.h"
+#include "common/frame_stats.h"
 #include "common/game_presets.h"
 #include "common/settings.h"
 #include "common/settings_enums.h"
@@ -281,6 +282,7 @@ struct GPU::Impl {
         present_ns.store(static_cast<u64>(system.CoreTiming().GetGlobalTimeNs().count()),
                          std::memory_order_relaxed);
         system.GetPerfStats().EndGameFrame();
+        Common::FrameStats::OnEmulatedGpuFrame(std::chrono::steady_clock::now());
     }
 
     void Start() {

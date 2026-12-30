@@ -86,7 +86,7 @@ enum class Cause : u32 {
 };
 
 constexpr std::array<const char*, static_cast<size_t>(Cause::Count)> CauseNames{
-    "guest_acquire", "guest_syncwait", "guest_pace",     "legacy_fence", "legacy_composite",
+    "guest_acquire", "guest_syncwait", "guest_pace",     "gpu_wait", "legacy_composite",
     "pipeline",      "pool_backing",   "raw_table",      "tex_upload",   "coherency",
     "held_back",     "replay_exec",    "queue_submit",   "present_blit", "present_idle",
     "present_acquire", "draw_pipeline", "descriptors", "prepare_pass", "mirror_writeback",
@@ -168,6 +168,7 @@ extern const double g_ns_per_tick;
     case Cause::GuestPace:
     case Cause::GuestSubmitCall:
     case Cause::GuestSnapshot:
+    case Cause::LegacyFence:
     case Cause::PipelineCompile:
     case Cause::PoolBacking:
     case Cause::RawTableRebuild:
@@ -423,6 +424,7 @@ private:
 
 void NotePresentCrop(u32 width, u32 height);
 void OnPresent(std::chrono::steady_clock::time_point now);
+void OnEmulatedGpuFrame(std::chrono::steady_clock::time_point now);
 u64 NoteGuestPresent(std::chrono::steady_clock::time_point now);
 [[nodiscard]] u64 PresentCount();
 

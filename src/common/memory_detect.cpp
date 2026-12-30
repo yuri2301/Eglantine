@@ -5,8 +5,10 @@
 // clang-format off
 #include <windows.h>
 #include <sysinfoapi.h>
+#include <psapi.h>
 // clang-format on
 #else
+#include <sys/resource.h>
 #include <sys/types.h>
 #if defined(__APPLE__) || defined(__FreeBSD__)
 #include <sys/sysctl.h>
@@ -16,6 +18,10 @@
 #include <unistd.h>
 #endif
 #endif
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
 
 #include "common/memory_detect.h"
 
@@ -62,6 +68,59 @@ static MemoryInfo Detect() {
 const MemoryInfo& GetMemInfo() {
     static MemoryInfo mem_info = Detect();
     return mem_info;
+}
+
+u64 AvailablePhysicalMemory() {
+#ifdef _WIN32
+    MEMORYSTATUSEX status{};
+    status.dwLength = sizeof(status);
+    return GlobalMemoryStatusEx(&status) ? status.ullAvailPhys : 0;
+#elif defined(__linux__)
+    unsigned long long kib = 0;
+    if (std::FILE* const file = std::fopen("/proc/meminfo", "r")) {
+        char line[128];
+        while (std::fgets(line, sizeof(line), file) != nullptr) {
+            if (std::sscanf(line, "MemAvailable: %llu", &kib) == 1) {
+                break;
+            }
+        }
+        std::fclose(file);
+    }
+    return u64{kib} * 1024;
+#else
+    return 0;
+#endif
+}
+
+MemoryUse ReadMemoryUse() {
+    MemoryUse use{.available = AvailablePhysicalMemory()};
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS counters{};
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters))) {
+        use.page_faults = counters.PageFaultCount;
+    }
+#else
+    rusage usage{};
+    if (getrusage(RUSAGE_SELF, &usage) == 0) {
+        use.page_faults = static_cast<u64>(usage.ru_majflt) + static_cast<u64>(usage.ru_minflt);
+    }
+#endif
+    return use;
+}
+
+bool SpareMemoryNow() {
+    static std::atomic<s64> checked_at{};
+    static std::atomic<bool> spare{true};
+    const s64 now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count();
+    s64 last = checked_at.load(std::memory_order_relaxed);
+    if ((last == 0 || now - last >= 250) &&
+        checked_at.compare_exchange_strong(last, now, std::memory_order_relaxed)) {
+        spare.store(HasSpareMemory(GetMemInfo().TotalPhysicalMemory, AvailablePhysicalMemory()),
+                    std::memory_order_relaxed);
+    }
+    return spare.load(std::memory_order_relaxed);
 }
 
 }
