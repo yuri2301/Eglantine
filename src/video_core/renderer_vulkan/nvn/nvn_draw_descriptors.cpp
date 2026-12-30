@@ -242,7 +242,8 @@ const DrawContext::TextureSlot& DrawContext::LookupTexture(u32 id) const {
         return none;
     }
     TextureSlot& slot = texture_slots[id % texture_slots.size()];
-    if (slot.id == id && slot.serial == serial && slot.texture && slot.texture->live) {
+    if (slot.id == id && slot.serial == serial && slot.texture &&
+        (texture_slots_cleaned_epoch == impl.texture_epoch || slot.texture->live)) {
         return slot;
     }
     const auto it = impl.textures.find(serial);
@@ -1087,15 +1088,12 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
         if (!depth_attachment || impl.device.ApiVersion() < VK_API_VERSION_1_3 ||
             depth_target.alias || !depth_attachment->host.depth ||
             depth_attachment->samples != VK_SAMPLE_COUNT_1_BIT || depth_attachment->levels != 1 ||
-            depth_attachment->layers != 1 || layout.stores_raw_global_memory) {
+            depth_attachment->layers != 1 || !pipe.descriptors_read_only) {
             return false;
         }
         const auto state = MakeDynamicFixedState(fixed);
         return !state.depth_write_enable &&
-               !state.WritesStencil(stencil[0].write_mask, stencil[1].write_mask) &&
-               std::ranges::none_of(layout.bindings, [](const VC::DescriptorBinding& binding) {
-                   return binding.is_written;
-               });
+               !state.WritesStencil(stencil[0].write_mask, stencil[1].write_mask);
     };
     if (pass_open && pass_read_only_depth && can_read_depth()) {
         plan.read_only_depth = true;
@@ -1518,7 +1516,6 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
     for (const VC::DescriptorBinding& binding : layout.bindings) {
         const u32 stage = static_cast<u32>(binding.stage);
         const u32 count = binding.count;
-        scratch_template_ok &= count >= 1;
         switch (binding.kind) {
         case VC::DescriptorKind::UniformBuffer: {
             for (u32 i = 0; i < count; ++i) {
@@ -2240,7 +2237,6 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                         texture_at, sampler_at,
                         [&](const Storage* storage) { return IsBoundTarget(storage); });
     }
-    scratch_template_ok &= !layout.bindings.empty();
     if (scratch_template_ok) {
         scratch_template_ok = pipe.shared_layout->descriptor_scratch.counts ==
                               std::array{scratch_buffers.size(), scratch_images.size(),

@@ -297,6 +297,7 @@ struct PipelineBase {
     VkDescriptorSetLayout bindless_layout{VK_NULL_HANDLE};
     VkDescriptorUpdateTemplate update_template{VK_NULL_HANDLE};
     bool push_descriptors{};
+    bool descriptors_read_only{};
     VC::DescriptorLayout descriptors;
     u32 push_constant_size{};
     VkShaderStageFlags push_constant_stages{};
@@ -311,6 +312,7 @@ struct PipelineBase {
     Arrival arrival{Arrival::Live};
     std::atomic<bool> observed{};
     std::array<PipelineStage, STAGE_COUNT> stages;
+    void SetDescriptors(VC::DescriptorLayout merged);
     [[nodiscard]] bool QueriesMatch(const TextureOracle& oracle) const;
 };
 

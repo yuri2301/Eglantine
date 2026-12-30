@@ -3,8 +3,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later AND MIT
 
 
+#include <algorithm>
 #include <array>
 #include <span>
+#include <utility>
 
 #include <boost/container/small_vector.hpp>
 #include <fmt/format.h>
@@ -313,6 +315,12 @@ std::shared_ptr<const SharedPipelineLayout> PipelineCache::Impl::CreateLayoutObj
     return it->second;
 }
 
+void PipelineBase::SetDescriptors(VC::DescriptorLayout merged) {
+    descriptors_read_only = !merged.stores_raw_global_memory &&
+                            std::ranges::none_of(merged.bindings, &VC::DescriptorBinding::is_written);
+    descriptors = std::move(merged);
+}
+
 VC::DescriptorLayout PipelineCache::Impl::MergeLayouts(
     std::span<const StageArtifact* const> stages) {
     VC::DescriptorLayout merged;
@@ -414,7 +422,7 @@ std::shared_ptr<GraphicsPipeline> PipelineCache::Impl::AssembleGraphics(
             mesh ? VkShaderStageFlags{VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT |
                                       VK_SHADER_STAGE_FRAGMENT_BIT}
                  : VkShaderStageFlags{VK_SHADER_STAGE_ALL_GRAPHICS};
-        pipeline->descriptors = MergeLayouts(ordered);
+        pipeline->SetDescriptors(MergeLayouts(ordered));
         const std::shared_ptr<const SharedPipelineLayout> layout =
             CreateLayoutObjects(pipeline->descriptors, false, push_stages);
         if (gpl_set) {
@@ -616,7 +624,7 @@ std::shared_ptr<ComputePipeline> PipelineCache::Impl::AssembleCompute(
     try {
         auto pipeline = std::make_shared<ComputePipeline>();
         const std::array<const StageArtifact*, 1> single{&stage};
-        pipeline->descriptors = MergeLayouts(single);
+        pipeline->SetDescriptors(MergeLayouts(single));
         const std::shared_ptr<const SharedPipelineLayout> layout =
             CreateLayoutObjects(pipeline->descriptors, true, VK_SHADER_STAGE_COMPUTE_BIT);
         const Disk::ShaderRecord& record = *stage.record;

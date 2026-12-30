@@ -1938,6 +1938,38 @@ TEST_CASE("Disk cache round trips graphics records of both vertex input modes", 
     }
 }
 
+TEST_CASE("NVN descriptor writes belong to each pipeline even with identical layouts",
+          "[nvn][descriptor-access]") {
+    PipelineBase pipeline;
+    pipeline.SetDescriptors({});
+    CHECK(pipeline.descriptors_read_only);
+
+    auto layout = MakeLayout();
+    layout.stores_raw_global_memory = false;
+    layout.bindings.back().is_written = false;
+    pipeline.SetDescriptors(layout);
+    REQUIRE(pipeline.descriptors_read_only);
+
+    PipelineBase writer;
+    layout.bindings.back().is_written = true;
+    writer.SetDescriptors(layout);
+    CHECK_FALSE(writer.descriptors_read_only);
+    CHECK(pipeline.descriptors_read_only);
+    CHECK_FALSE(pipeline.descriptors.bindings.back().is_written);
+
+    layout.bindings.back().is_written = false;
+    layout.stores_raw_global_memory = true;
+    writer.SetDescriptors(layout);
+    CHECK_FALSE(writer.descriptors_read_only);
+    layout.stores_raw_global_memory = false;
+    layout.bindings.front().count = 0;
+    layout.bindings.front().is_written = true;
+    writer.SetDescriptors(layout);
+    CHECK_FALSE(writer.descriptors_read_only);
+    writer.SetDescriptors({});
+    CHECK(writer.descriptors_read_only);
+}
+
 TEST_CASE("PipelineBase::QueriesMatch revalidates texture types", "[nvn]") {
     PipelineBase pipeline;
     TextureQuery query;
