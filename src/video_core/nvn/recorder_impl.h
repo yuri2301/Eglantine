@@ -547,7 +547,7 @@ struct alignas(128) ExpandWorker {
     UniformSnapshotTotals totals;
 };
 
-inline constexpr size_t EXPAND_UNIT_CALLS = 64;
+inline constexpr size_t EXPAND_UNIT_CALLS = 16;
 inline constexpr size_t MIN_PARALLEL_UNITS = 8;
 inline constexpr size_t MAX_PLANNED_CALLS = 256;
 

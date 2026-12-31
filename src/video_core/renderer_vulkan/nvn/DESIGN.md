@@ -2899,7 +2899,9 @@ each cache exact:
   `NvnExpand` helpers expand the command lists of one submission together, and the results are joined
   in list order, so the replay sees the same stream as with one thread. The caller always takes part
   and returns only when every helper has finished. `EDEN_NX2_NVN_EXPAND_HELPERS` (0 to 8) sets the
-  helper count; the default is a quarter of the hardware threads, at most three. Test: `[nvn-expand]`.
+  helper count; the default is a quarter of the hardware threads, at most three. The lists are split
+  into units of 16 calls, and the helpers join from 8 units up. With units of 64 calls they never
+  joined in Ocarina of Time's Hyrule Field, which has 12 or 13 units of 16. Test: `[nvn-expand]`.
 - **Recorder locks** are `Common::SlimSharedMutex`: an SRW lock on Windows, `std::shared_mutex`
   elsewhere.
 - **Guest side** (`recorder.cpp`): `Submission::{texture,sampler}_pool_snapshot` are `IdSnapshot`s

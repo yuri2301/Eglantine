@@ -1488,14 +1488,13 @@ TEST_CASE("NVN expanded command storage stays with the submitted work",
 TEST_CASE("NVN parallel list expansion matches the serial expansion", "[nvn][recorder][nvn-expand]") {
     constexpr u32 CHILDREN = 48;
     constexpr u32 VIEWS = 3;
-    constexpr u32 CALLS_PER_VIEW = 700;
     struct Result {
         std::vector<std::vector<u64>> words;
         std::vector<std::vector<u64>> refs;
         u64 parallel{};
         u64 unknown{};
     };
-    const auto run = [](u32 helpers) {
+    const auto run = [](u32 helpers, u32 calls_per_view) {
         Fixture f;
         auto& r = f.recorder;
         r.SetCommandListBatching(true);
@@ -1526,7 +1525,7 @@ TEST_CASE("NVN parallel list expansion matches the serial expansion", "[nvn][rec
         std::vector<u64> views;
         for (u32 view = 0; view < VIEWS; ++view) {
             views.push_back(record(0x10000, [&] {
-                for (u32 call = 0; call < CALLS_PER_VIEW; ++call) {
+                for (u32 call = 0; call < calls_per_view; ++call) {
                     if (call % 5 == view) {
                         r.DrawArrays(Fixture::CMD, 4, call, 6, 1, 0);
                     }
@@ -1563,18 +1562,21 @@ TEST_CASE("NVN parallel list expansion matches the serial expansion", "[nvn][rec
         result.unknown = r.Stats().unknown_call_handle;
         return result;
     };
-    const Result serial = run(0);
-    CHECK(serial.parallel == 0);
-    CHECK(serial.unknown == 0);
-    REQUIRE(serial.words.size() == 100);
-    CHECK(std::ranges::count(Ops(serial.words.front()), Op::Draw) > 4 * CALLS_PER_VIEW);
-    for (const u32 helpers : {1U, 3U}) {
-        CAPTURE(helpers);
-        const Result parallel = run(helpers);
-        CHECK(parallel.parallel >= 50);
-        CHECK(parallel.unknown == 0);
-        CHECK(parallel.words == serial.words);
-        CHECK(parallel.refs == serial.refs);
+    for (const u32 calls_per_view : {60U, 700U}) {
+        CAPTURE(calls_per_view);
+        const Result serial = run(0, calls_per_view);
+        CHECK(serial.parallel == 0);
+        CHECK(serial.unknown == 0);
+        REQUIRE(serial.words.size() == 100);
+        CHECK(std::ranges::count(Ops(serial.words.front()), Op::Draw) > 4 * calls_per_view);
+        for (const u32 helpers : {1U, 3U}) {
+            CAPTURE(helpers);
+            const Result parallel = run(helpers, calls_per_view);
+            CHECK(parallel.parallel >= 50);
+            CHECK(parallel.unknown == 0);
+            CHECK(parallel.words == serial.words);
+            CHECK(parallel.refs == serial.refs);
+        }
     }
 }
 
