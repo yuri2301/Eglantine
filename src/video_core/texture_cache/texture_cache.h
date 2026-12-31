@@ -182,6 +182,7 @@ TextureCache<P>::TextureCache(Runtime& runtime_, Tegra::MaxwellDeviceMemoryManag
 
 template <class P>
 void TextureCache<P>::RunGarbageCollector() {
+    const Common::FrameStats::Scope stall_scope{Common::FrameStats::Cause::CacheTrim};
     bool high_priority_mode = false;
     bool aggressive_mode = false;
     bool evict_old_costly = false;
@@ -3911,6 +3912,7 @@ std::optional<DAddr> TextureCache<P>::ImageCpuAddress(GPUVAddr gpu_addr, size_t 
 template <class P>
 ImageId TextureCache<P>::InsertImage(const ImageInfo& info, GPUVAddr gpu_addr,
                                      RelaxedOptions options) {
+    const Common::FrameStats::Scope stall_scope{Common::FrameStats::Cause::ImageJoin};
     if (debug_stats) {
         ++created_addresses[gpu_addr];
         creations_at_existing_address += image_allocs_table.contains(gpu_addr);

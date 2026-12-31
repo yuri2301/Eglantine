@@ -40,6 +40,7 @@
 #include "common/assert.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/exception.h"
+#include "common/frame_stats.h"
 #include "common/logging.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
@@ -1789,6 +1790,7 @@ void TraceWindowTarget(const Tegra::Engines::Maxwell3D& maxwell3d, Tegra::Memory
 }
 
 void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
+    const Common::FrameStats::Scope stall_scope{Common::FrameStats::Cause::GpuDraw};
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Draw};
     VideoCommon::Nx2DrawStats::OnDraw();
     {
@@ -2148,6 +2150,7 @@ void RasterizerVulkan::DrawIndirectWithGeneratedIndices() {
 }
 
 void RasterizerVulkan::DrawIndirect() {
+    const Common::FrameStats::Scope stall_scope{Common::FrameStats::Cause::GpuDraw};
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Draw};
     const auto& params = maxwell3d->draw_manager.indirect_state;
     if (VideoCommon::Nx2Diag::Active()) {
@@ -2943,6 +2946,7 @@ bool RasterizerVulkan::WaitPendingResultsFence(DAddr addr) {
 }
 
 void RasterizerVulkan::FlushRegion(DAddr addr, u64 size, VideoCommon::CacheType which) {
+    const Common::FrameStats::Scope stall_scope{Common::FrameStats::Cause::MemoryFlush};
     if (addr == 0 || size == 0) {
         return;
     }
@@ -3220,6 +3224,7 @@ void RasterizerVulkan::InvalidateGPUCache() {
 }
 
 void RasterizerVulkan::UnmapMemory(DAddr addr, u64 size) {
+    const Common::FrameStats::Scope stall_scope{Common::FrameStats::Cause::MemoryMap};
     {
         std::scoped_lock lock{texture_cache.mutex};
         texture_cache.UnmapMemory(addr, size);
@@ -3232,6 +3237,7 @@ void RasterizerVulkan::UnmapMemory(DAddr addr, u64 size) {
 }
 
 void RasterizerVulkan::ModifyGPUMemory(size_t as_id, GPUVAddr addr, u64 size) {
+    const Common::FrameStats::Scope stall_scope{Common::FrameStats::Cause::MemoryMap};
     {
         std::scoped_lock lock{texture_cache.mutex};
         texture_cache.UnmapGPUMemory(as_id, addr, size);

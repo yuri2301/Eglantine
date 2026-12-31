@@ -250,6 +250,8 @@ private:
 
     void CopyBlockLinearToPitch();
 
+    void CopyTiledKind(bool source_is_tiled);
+
     void CopyPitchToBlockLinear();
 
     void CopyBlockLinearToBlockLinear();

@@ -7,6 +7,7 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdlib>
@@ -381,6 +382,48 @@ std::size_t CalculateSize(bool tiled, u32 bytes_per_pixel, u32 width, u32 height
         return aligned_width * aligned_height * aligned_depth;
     } else {
         return width * height * depth * bytes_per_pixel;
+    }
+}
+
+BlockRowWindow TouchedBlockRows(u32 bytes_per_pixel, u32 width, u32 height, u32 depth,
+                                u32 block_height, u32 block_depth, u32 origin_y, u32 line_count,
+                                u32 origin_z) {
+    const BlockRowWindow whole{
+        .offset = 0,
+        .size = CalculateSize(true, bytes_per_pixel, width, height, depth, block_height,
+                              block_depth),
+        .height = height,
+        .origin_y = origin_y,
+    };
+    if (depth != 1 || block_depth != 0 || origin_z != 0 || line_count == 0 ||
+        u64{origin_y} + line_count > height) {
+        return whole;
+    }
+    const u32 lines_per_block = 1U << (GOB_SIZE_Y_SHIFT + block_height);
+    const u32 first_line = origin_y & ~(lines_per_block - 1);
+    const u32 last_line = (std::min)(
+        height, Common::AlignUpLog2(origin_y + line_count, GOB_SIZE_Y_SHIFT + block_height));
+    return {
+        .offset = std::size_t{first_line / lines_per_block} *
+                  CalculateSize(true, bytes_per_pixel, width, lines_per_block, 1, block_height, 0),
+        .size = CalculateSize(true, bytes_per_pixel, width, last_line - first_line, 1, block_height,
+                              0),
+        .height = last_line - first_line,
+        .origin_y = origin_y - first_line,
+    };
+}
+
+void SwizzleTiledKind(std::span<u8> output, std::span<const u8> input) {
+    const std::size_t size = (std::min)(output.size(), input.size());
+    for (std::size_t offset = 0; offset + 16 <= size; offset += 16) {
+        std::memcpy(output.data() + PitchToTiledKindAddress(offset), input.data() + offset, 16);
+    }
+}
+
+void UnswizzleTiledKind(std::span<u8> output, std::span<const u8> input) {
+    const std::size_t size = (std::min)(output.size(), input.size());
+    for (std::size_t offset = 0; offset + 16 <= size; offset += 16) {
+        std::memcpy(output.data() + offset, input.data() + PitchToTiledKindAddress(offset), 16);
     }
 }
 

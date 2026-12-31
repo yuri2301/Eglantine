@@ -7,10 +7,12 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <cstdlib>
 #include <chrono>
 #include "common/algorithm.h"
 #include "common/assert.h"
+#include "common/frame_stats.h"
 #include "common/logging.h"
 #include <ranges>
 #include "common/settings.h"
@@ -93,6 +95,7 @@ void MaxwellDMA::Launch() {
         }
     }
 
+    const Common::FrameStats::Scope stall{Common::FrameStats::Cause::DmaCopy};
     const LaunchDMA& launch = regs.launch_dma;
     ASSERT(launch.interrupt_type == LaunchDMA::InterruptType::NONE);
 
@@ -144,39 +147,14 @@ void MaxwellDMA::Launch() {
             memory_manager.WriteBlockUnsafe(regs.offset_out, reinterpret_cast<u8*>(read_buffer.data()), static_cast<size_t>(regs.line_length_in) * component_size);
         } else {
             memory_manager.FlushCaching();
-            const auto convert_linear_2_blocklinear_addr = [](u64 address) {
-                return (address & ~0x1f0ULL) | ((address & 0x40) >> 2) | ((address & 0x10) << 1) |
-                       ((address & 0x180) >> 1) | ((address & 0x20) << 3);
-            };
             const auto src_kind = memory_manager.GetPageKind(regs.offset_in);
             const auto dst_kind = memory_manager.GetPageKind(regs.offset_out);
             const bool is_src_pitch = IsPitchKind(src_kind);
             const bool is_dst_pitch = IsPitchKind(dst_kind);
             if (!is_src_pitch && is_dst_pitch) {
-                UNIMPLEMENTED_IF(regs.line_length_in % 16 != 0);
-                UNIMPLEMENTED_IF(regs.offset_in % 16 != 0);
-                UNIMPLEMENTED_IF(regs.offset_out % 16 != 0);
-                read_buffer.resize_destructive(16);
-                for (u32 offset = 0; offset < regs.line_length_in; offset += 16) {
-                    Tegra::Memory::GpuGuestMemoryScoped<
-                        u8, Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>
-                        tmp_write_buffer(memory_manager,
-                                         convert_linear_2_blocklinear_addr(regs.offset_in + offset),
-                                         16, &read_buffer);
-                    tmp_write_buffer.SetAddressAndSize(regs.offset_out + offset, 16);
-                }
+                CopyTiledKind(true);
             } else if (is_src_pitch && !is_dst_pitch) {
-                UNIMPLEMENTED_IF(regs.line_length_in % 16 != 0);
-                UNIMPLEMENTED_IF(regs.offset_in % 16 != 0);
-                UNIMPLEMENTED_IF(regs.offset_out % 16 != 0);
-                read_buffer.resize_destructive(16);
-                for (u32 offset = 0; offset < regs.line_length_in; offset += 16) {
-                    Tegra::Memory::GpuGuestMemoryScoped<
-                        u8, Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>
-                        tmp_write_buffer(memory_manager, regs.offset_in + offset, 16, &read_buffer);
-                    tmp_write_buffer.SetAddressAndSize(
-                        convert_linear_2_blocklinear_addr(regs.offset_out + offset), 16);
-                }
+                CopyTiledKind(false);
             } else {
                 if (!accelerate.BufferCopy(regs.offset_in, regs.offset_out, regs.line_length_in)) {
                     Tegra::Memory::GpuGuestMemoryScoped<
@@ -193,6 +171,56 @@ void MaxwellDMA::Launch() {
     }
 
     ReleaseSemaphore();
+}
+
+void MaxwellDMA::CopyTiledKind(bool source_is_tiled) {
+    UNIMPLEMENTED_IF(regs.line_length_in % 16 != 0);
+    UNIMPLEMENTED_IF(regs.offset_in % 16 != 0);
+    UNIMPLEMENTED_IF(regs.offset_out % 16 != 0);
+    constexpr u64 GobBytes = 512;
+    constexpr u64 Step = 16;
+    const u64 length = regs.line_length_in;
+    const GPUVAddr source = regs.offset_in;
+    const GPUVAddr destination = regs.offset_out;
+    const GPUVAddr tiled = source_is_tiled ? source : destination;
+    const bool aligned = source % Step == 0 && destination % Step == 0;
+    const bool apart = source + length + GobBytes <= destination ||
+                       destination + length + GobBytes <= source;
+    const auto copy_step = [&](u64 offset) {
+        read_buffer.resize_destructive(Step);
+        const GPUVAddr from = source + offset;
+        const GPUVAddr to = destination + offset;
+        Tegra::Memory::GpuGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>
+            bytes(memory_manager, source_is_tiled ? PitchToTiledKindAddress(from) : from, Step,
+                  &read_buffer);
+        bytes.SetAddressAndSize(source_is_tiled ? to : PitchToTiledKindAddress(to), Step);
+    };
+    u64 offset = 0;
+    const u64 head =
+        aligned && apart ? (std::min)(length, (GobBytes - tiled % GobBytes) % GobBytes) : length;
+    for (; offset < head; offset += Step) {
+        copy_step(offset);
+    }
+    if (offset < length) {
+        const u64 whole = (length - offset) / GobBytes * GobBytes;
+        if (whole != 0) {
+            Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead> input(
+                memory_manager, source + offset, whole, &read_buffer);
+            write_buffer.resize_destructive(whole);
+            const std::span<u8> output{write_buffer.data(), whole};
+            const std::span<const u8> bytes{input.data(), whole};
+            if (source_is_tiled) {
+                UnswizzleTiledKind(output, bytes);
+            } else {
+                SwizzleTiledKind(output, bytes);
+            }
+            memory_manager.WriteBlockCached(destination + offset, write_buffer.data(), whole);
+            offset += whole;
+        }
+        for (; offset < length; offset += Step) {
+            copy_step(offset);
+        }
+    }
 }
 
 void MaxwellDMA::CopyBlockLinearToPitch() {
@@ -252,8 +280,9 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
     const u32 depth = src_params.depth;
     const u32 block_height = src_params.block_size.height;
     const u32 block_depth = src_params.block_size.depth;
-    const size_t src_size =
-        CalculateSize(true, bytes_per_pixel, width, height, depth, block_height, block_depth);
+    const BlockRowWindow rows =
+        TouchedBlockRows(bytes_per_pixel, width, height, depth, block_height, block_depth,
+                         src_params.origin.y, regs.line_count, src_params.layer);
 
     const size_t row_distance = size_t{dst_operand.pitch} * (regs.line_count - 1);
     const size_t dst_size = row_distance + size_t{bytes_per_pixel} * x_elements;
@@ -261,12 +290,12 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
                                              : dst_operand.address;
 
     Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead> tmp_read_buffer(
-        memory_manager, src_operand.address, src_size, &read_buffer);
+        memory_manager, src_operand.address + rows.offset, rows.size, &read_buffer);
     Tegra::Memory::GpuGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::UnsafeReadCachedWrite>
         tmp_write_buffer(memory_manager, dst_address, dst_size, &write_buffer);
 
-    UnswizzleSubrect(tmp_write_buffer, tmp_read_buffer, bytes_per_pixel, width, height, depth,
-                     x_offset, src_params.origin.y, x_elements, regs.line_count, block_height,
+    UnswizzleSubrect(tmp_write_buffer, tmp_read_buffer, bytes_per_pixel, width, rows.height, depth,
+                     x_offset, rows.origin_y, x_elements, regs.line_count, block_height,
                      block_depth, dst_operand.pitch, memory_manager.UsesNativeTiling(), 0,
                      reverse_rows, src_params.layer);
 }
@@ -373,11 +402,14 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
         }
         return;
     }
+    const BlockRowWindow rows =
+        TouchedBlockRows(bytes_per_pixel, width, height, depth, block_height, block_depth,
+                         dst_params.origin.y, regs.line_count, dst_params.layer);
     Tegra::Memory::GpuGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>
-        tmp_write_buffer(memory_manager, dst_addr, dst_size, &write_buffer);
+        tmp_write_buffer(memory_manager, dst_addr + rows.offset, rows.size, &write_buffer);
 
-    SwizzleSubrect(tmp_write_buffer, tmp_read_buffer, bytes_per_pixel, width, height, depth,
-                   x_offset, dst_params.origin.y, x_elements, regs.line_count, block_height,
+    SwizzleSubrect(tmp_write_buffer, tmp_read_buffer, bytes_per_pixel, width, rows.height, depth,
+                   x_offset, rows.origin_y, x_elements, regs.line_count, block_height,
                    block_depth, src_operand.pitch, memory_manager.UsesNativeTiling(), 0,
                    reverse_rows, dst_params.layer);
 }
@@ -414,10 +446,12 @@ void MaxwellDMA::CopyBlockLinearToBlockLinear() {
     }
 
     const u32 bytes_per_pixel = base_bpp << bpp_shift;
-    const size_t src_size = CalculateSize(true, bytes_per_pixel, src_width, src.height, src.depth,
-                                          src.block_size.height, src.block_size.depth);
-    const size_t dst_size = CalculateSize(true, bytes_per_pixel, dst_width, dst.height, dst.depth,
-                                          dst.block_size.height, dst.block_size.depth);
+    const BlockRowWindow src_rows =
+        TouchedBlockRows(bytes_per_pixel, src_width, src.height, src.depth, src.block_size.height,
+                         src.block_size.depth, src.origin.y, regs.line_count, src.layer);
+    const BlockRowWindow dst_rows =
+        TouchedBlockRows(bytes_per_pixel, dst_width, dst.height, dst.depth, dst.block_size.height,
+                         dst.block_size.depth, dst.origin.y, regs.line_count, dst.layer);
 
     const u32 pitch = x_elements * bytes_per_pixel;
     const size_t mid_buffer_size = pitch * regs.line_count;
@@ -425,17 +459,17 @@ void MaxwellDMA::CopyBlockLinearToBlockLinear() {
     intermediate_buffer.resize_destructive(mid_buffer_size);
 
     Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead> tmp_read_buffer(
-        memory_manager, regs.offset_in, src_size, &read_buffer);
+        memory_manager, regs.offset_in + src_rows.offset, src_rows.size, &read_buffer);
     Tegra::Memory::GpuGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>
-        tmp_write_buffer(memory_manager, regs.offset_out, dst_size, &write_buffer);
+        tmp_write_buffer(memory_manager, regs.offset_out + dst_rows.offset, dst_rows.size, &write_buffer);
 
-    UnswizzleSubrect(intermediate_buffer, tmp_read_buffer, bytes_per_pixel, src_width, src.height,
-                     src.depth, src_x_offset, src.origin.y, x_elements, regs.line_count,
+    UnswizzleSubrect(intermediate_buffer, tmp_read_buffer, bytes_per_pixel, src_width,
+                     src_rows.height, src.depth, src_x_offset, src_rows.origin_y, x_elements, regs.line_count,
                      src.block_size.height, src.block_size.depth, pitch,
                      memory_manager.UsesNativeTiling(), 0, false, src.layer);
 
-    SwizzleSubrect(tmp_write_buffer, intermediate_buffer, bytes_per_pixel, dst_width, dst.height,
-                   dst.depth, dst_x_offset, dst.origin.y, x_elements, regs.line_count,
+    SwizzleSubrect(tmp_write_buffer, intermediate_buffer, bytes_per_pixel, dst_width,
+                   dst_rows.height, dst.depth, dst_x_offset, dst_rows.origin_y, x_elements, regs.line_count,
                    dst.block_size.height, dst.block_size.depth, pitch,
                    memory_manager.UsesNativeTiling(), 0, false, dst.layer);
 }

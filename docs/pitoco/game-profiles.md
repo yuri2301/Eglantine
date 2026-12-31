@@ -282,3 +282,19 @@ The route differed between rows, so this is a trend, not a benchmark.
 - **RAM:** Windows reported low memory at 31.5 s and never took it back. By 40 s the four guest cores had each prepared about 865,000 blocks of known game code. The same number of blocks from another ARM program takes 404 MiB per core on Linux, so about 1.6 GiB in total. Mario Kart World did it on six cores.
 - **Change:** a core only prepares code after it ran some of the game itself, and all cores stop while memory is short (`ShouldCompileAhead`, `HasSpareMemory`). The code left out is translated when the game reaches it, about 15 µs per block.
 - **Not proven:** that the low memory causes these stalls. The emulated GPU path now logs `[frame] slow present` with texture upload, GPU wait, file read, page faults and free RAM, like VTX-HLE.
+
+## Z-A and Bananza on 0.6.2 (December 31)
+
+**Pokémon Legends: Z-A**
+
+- Stalls of 100 to 390 ms come in bursts, every 4 to 6 frames, while the city streams in. Standing still runs at 30.0 fps.
+- In those frames about 95% of the time is CPU work of the GPU thread. File reads, texture uploads, GPU waits and shaders are close to zero. Stalls also happen with few page faults, so low RAM is not the main cause.
+- Three texture copies on that thread did far more work than the data they moved: a strip copied into a tiled image read and wrote the whole image, an inline upload did the same, and a copy between pitch and tiled memory kinds went 16 bytes at a time. They now touch only the block rows they change (`TouchedBlockRows`) and convert whole GOBs at once (`CopyTiledKind`).
+- Test machine, without a GPU: a 16 MiB image filled in strips of 32 lines went from 313 to 5.6 ms, 4 MiB between memory kinds from 7.3 to 1.5 ms. The bytes are the same as before.
+- Not proven: that Z-A uses these copies in its stalls. The slow-frame log now names `dma_copy`, `inline_upload`, `image_join`, `cache_trim`, `memory_flush`, `memory_map`, `buffer_join` and `gpu_draw`.
+- The GPU is about 15% busy at 1X resolution.
+
+**Donkey Kong Bananza**
+
+- 60 fps in light scenes, 40 to 50 in larger ones and about 29 in the heaviest (p50 34.5 ms). There the replay thread needs 27.7 ms of CPU per frame, 23.4 of it for draws.
+- Ten upstream commits that lower the cost per draw were taken over one by one. `37cd75360f` measured 14.7 to 12.7 ms at 9,000 draws in this game. Not taken: `888571048c` and `ba55fdc39d`, which need larger changes.

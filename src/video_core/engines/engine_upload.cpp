@@ -12,6 +12,7 @@
 
 #include "common/algorithm.h"
 #include "common/assert.h"
+#include "common/frame_stats.h"
 #include "core/savestate/enabled.h"
 #include "video_core/engines/engine_upload.h"
 #include "video_core/guest_memory.h"
@@ -107,6 +108,7 @@ void State::ProcessData(std::span<const u8> read_buffer) {
     if (read_buffer.empty()) {
         return;
     }
+    const Common::FrameStats::Scope stall{Common::FrameStats::Cause::InlineUpload};
     const GPUVAddr address{regs.dest.Address()};
     const u64 needed = u64{regs.line_length_in} * regs.line_count;
     if (is_linear) {
@@ -135,16 +137,16 @@ void State::ProcessData(std::span<const u8> read_buffer) {
         x_elements >>= bpp_shift;
         x_offset >>= bpp_shift;
         const u32 bytes_per_pixel = 1U << bpp_shift;
-        const std::size_t dst_size = Tegra::Texture::CalculateSize(
-            true, bytes_per_pixel, width, regs.dest.height, regs.dest.depth,
-            regs.dest.BlockHeight(), regs.dest.BlockDepth());
+        const Tegra::Texture::BlockRowWindow rows = Tegra::Texture::TouchedBlockRows(
+            bytes_per_pixel, width, regs.dest.height, regs.dest.depth, regs.dest.BlockHeight(),
+            regs.dest.BlockDepth(), regs.dest.y, regs.line_count);
 
         Tegra::Memory::GpuGuestMemoryScoped<u8,
                                             Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>
-            tmp(memory_manager, address, dst_size, &tmp_buffer);
+            tmp(memory_manager, address + rows.offset, rows.size, &tmp_buffer);
 
-        Tegra::Texture::SwizzleSubrect(tmp, read_buffer, bytes_per_pixel, width, regs.dest.height,
-                                       regs.dest.depth, x_offset, regs.dest.y, x_elements,
+        Tegra::Texture::SwizzleSubrect(tmp, read_buffer, bytes_per_pixel, width, rows.height,
+                                       regs.dest.depth, x_offset, rows.origin_y, x_elements,
                                        regs.line_count, regs.dest.BlockHeight(),
                                        regs.dest.BlockDepth(), regs.line_length_in);
     }

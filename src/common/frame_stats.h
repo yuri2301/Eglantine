@@ -76,6 +76,14 @@ enum class Cause : u32 {
     FileRead,
     VramAllocate,
     VramFree,
+    DmaCopy,
+    InlineUpload,
+    ImageJoin,
+    CacheTrim,
+    MemoryFlush,
+    MemoryMap,
+    BufferJoin,
+    GpuDraw,
     GuestIdle0,
     GuestIdle1,
     GuestIdle2,
@@ -97,7 +105,8 @@ constexpr std::array<const char*, static_cast<size_t>(Cause::Count)> CauseNames{
     "upload_gpu_wait", "upload_join",
     "replay_cpu", "replay_draw", "replay_dispatch", "replay_copy", "replay_sync",
     "replay_submit", "guest_present_cpu", "jit_compile", "jit_wait", "file_read",
-    "vram_alloc", "vram_free", "guest_idle0", "guest_idle1", "guest_idle2",
+    "vram_alloc", "vram_free", "dma_copy", "inline_upload",
+    "image_join", "cache_trim", "memory_flush", "memory_map", "buffer_join", "gpu_draw", "guest_idle0", "guest_idle1", "guest_idle2",
     "guest_idle3", "guest_idle4", "guest_idle5",
 };
 
@@ -212,6 +221,14 @@ extern const double g_ns_per_tick;
     case Cause::FileRead:
     case Cause::VramAllocate:
     case Cause::VramFree:
+    case Cause::DmaCopy:
+    case Cause::InlineUpload:
+    case Cause::ImageJoin:
+    case Cause::CacheTrim:
+    case Cause::MemoryFlush:
+    case Cause::MemoryMap:
+    case Cause::BufferJoin:
+    case Cause::GpuDraw:
     case Cause::GuestIdle0:
     case Cause::GuestIdle1:
     case Cause::GuestIdle2:

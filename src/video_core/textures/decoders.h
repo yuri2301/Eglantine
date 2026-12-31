@@ -41,6 +41,26 @@ void SwizzleTexture(std::span<u8> output, std::span<const u8> input, u32 bytes_p
 std::size_t CalculateSize(bool tiled, u32 bytes_per_pixel, u32 width, u32 height, u32 depth,
                           u32 block_height, u32 block_depth);
 
+struct BlockRowWindow {
+    std::size_t offset{};
+    std::size_t size{};
+    u32 height{};
+    u32 origin_y{};
+};
+
+[[nodiscard]] BlockRowWindow TouchedBlockRows(u32 bytes_per_pixel, u32 width, u32 height, u32 depth,
+                                              u32 block_height, u32 block_depth, u32 origin_y,
+                                              u32 line_count, u32 origin_z = 0);
+
+[[nodiscard]] constexpr u64 PitchToTiledKindAddress(u64 address) {
+    return (address & ~0x1f0ULL) | ((address & 0x40) >> 2) | ((address & 0x10) << 1) |
+           ((address & 0x180) >> 1) | ((address & 0x20) << 3);
+}
+
+void SwizzleTiledKind(std::span<u8> output, std::span<const u8> input);
+
+void UnswizzleTiledKind(std::span<u8> output, std::span<const u8> input);
+
 void SwizzleSubrect(std::span<u8> output, std::span<const u8> input, u32 bytes_per_pixel, u32 width,
                     u32 height, u32 depth, u32 origin_x, u32 origin_y, u32 extent_x, u32 extent_y,
                     u32 block_height, u32 block_depth, u32 pitch_linear, bool native_tiling = false,
