@@ -9,6 +9,7 @@
 #include <deque>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -145,6 +146,11 @@ private:
     const std::atomic<const PassSegment*>* link{};
 };
 
+[[nodiscard]] constexpr bool IsDrawRecord(VideoCommon::Nvn::Op op) noexcept {
+    using VideoCommon::Nvn::Op;
+    return op == Op::Draw || op == Op::DrawIndexed || op == Op::DrawMeshTasks;
+}
+
 class PassSegments {
 public:
     static constexpr u32 MAX_DRAWS = 128;
@@ -163,8 +169,9 @@ public:
         if (!state.compare_exchange_strong(expected, State::Running)) {
             return;
         }
+        size_t index = 0;
         for (List& list : lists) {
-            if (!ScanList(list, keeps_pass)) {
+            if (!ScanList(list, index++, keeps_pass)) {
                 break;
             }
         }
@@ -182,6 +189,29 @@ public:
             state.wait(seen);
             seen = state.load();
         }
+    }
+
+    [[nodiscard]] std::optional<u32> DrawCount() const {
+        if (!Complete()) {
+            return std::nullopt;
+        }
+        return draw_count;
+    }
+
+    [[nodiscard]] std::optional<bool> ReportFollows(size_t list, std::span<const u64> records,
+                                                    size_t from, u32 type) const {
+        if (!Complete() || list >= lists.size() || lists[list].words.data() != records.data() ||
+            lists[list].words.size() != records.size() || from > records.size()) {
+            return std::nullopt;
+        }
+        const auto first = std::ranges::lower_bound(counters, std::pair{list, from}, {},
+                                                     &Counter::position);
+        for (auto it = first; it != counters.end(); ++it) {
+            if (it->type == type) {
+                return it->report;
+            }
+        }
+        return true;
     }
 
     [[nodiscard]] PassSegmentCursor CursorOf(size_t list, std::span<const u64> records) const {
@@ -202,6 +232,17 @@ private:
         std::atomic<const PassSegment*> first{};
         std::deque<PassSegment> segments;
     };
+
+    struct Counter {
+        std::pair<size_t, size_t> position;
+        u32 type;
+        bool report;
+    };
+
+    [[nodiscard]] bool Complete() const {
+        return state.load(std::memory_order_acquire) == State::Done &&
+               !cancelled.load(std::memory_order_relaxed) && valid_records;
+    }
 
     class Repeats {
     public:
@@ -235,7 +276,7 @@ private:
     }
 
     template <typename KeepsPass>
-    bool ScanList(List& list, KeepsPass&& keeps_pass) {
+    bool ScanList(List& list, size_t index, KeepsPass&& keeps_pass) {
         namespace VC = VideoCommon::Nvn;
         VC::RecordReader reader{list.words.data(), list.words.size()};
         std::atomic<const PassSegment*>* link = &list.first;
@@ -265,9 +306,28 @@ private:
             const u64* const before = reader.Cursor();
             const VC::RecordHeader* const header = reader.Next();
             if (header == nullptr) {
+                if (before != list.words.data() + list.words.size() &&
+                    VC::RecordOp(reinterpret_cast<const VC::RecordHeader*>(before)) != VC::Op::End) {
+                    valid_records = false;
+                }
                 return publish(before, before);
             }
             const auto op = VC::RecordOp(header);
+            draw_count += IsDrawRecord(op) ? 1 : 0;
+            if (op == VC::Op::ReportCounter || op == VC::Op::ResetCounter) {
+                const bool report = op == VC::Op::ReportCounter;
+                const size_t size = report ? sizeof(VC::ReportCounterPayload)
+                                           : sizeof(VC::ResetCounterPayload);
+                if (VC::RecordPayloadSize(header) >= size) {
+                    const u32 type =
+                        report ? VC::RecordPayload<VC::ReportCounterPayload>(header)->counter_type
+                               : VC::RecordPayload<VC::ResetCounterPayload>(header)->counter_type;
+                    const auto word = static_cast<size_t>(before - list.words.data());
+                    counters.push_back({{index, word}, type, report});
+                } else {
+                    valid_records = false;
+                }
+            }
             if (Ends(op) || !keeps_pass(op)) {
                 if (!publish(before, reader.Cursor())) {
                     return false;
@@ -292,6 +352,9 @@ private:
     }
 
     std::deque<List> lists;
+    std::vector<Counter> counters;
+    u32 draw_count{};
+    bool valid_records{true};
     IndexStageFilter indices;
     Repeats repeats;
     std::vector<VideoCommon::Nvn::BufferRange> sorted;

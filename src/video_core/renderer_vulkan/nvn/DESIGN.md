@@ -3055,6 +3055,20 @@ shadow) and leaves it out of the staging plan, so it costs no lookup in `staged_
 a check takes the staged path. `ServedVertexRanges` remembers the ranges one scan has already checked, by address and
 size; the memory is empty again at the next scan.
 
+A range whose valid page bits fit in one 64-bit word can use `PoolMirror::CurrentInOneWord` during the
+vertex scan, at bind time and when repeating a redirected descriptor. It requires every page bit and a fresh
+acquire load of the CPU write epoch matching the last collection. In this case collecting writes would return
+immediately. The draw checks again even when the scan succeeded. Missing epochs, holes, writes and ranges
+crossing a word boundary take the full checks. Overlapping storage shadows still prevent a direct bind.
+
+A render condition can interrupt a pass before the end of its vertex scan window. An uncapped scan
+served entirely by direct mirrors keeps its covered interval across this break when there are no
+staged entries, shader writes or pending reports. This saves a second scan of the same commands.
+The interval records scan coverage only. Every bind still checks the live mirror and storage shadows.
+Overlapping pool writes invalidate coverage as before. Segment boundaries, partially served scans
+and staged copies keep the usual invalidation rules. The mirror range counters count work done by
+the scan and can fall while vertex and index bind counts stay constant.
+
 ### Segments scanned ahead (`nvn_pass_segments.h`, tests `pass_state.cpp`)
 
 `Context::Submit` hands the lists of a submission with at least 4096 words to the
@@ -3064,6 +3078,14 @@ after the first draw that follows one, and after 128 draws. Segments are publish
 `ScanPassVertexRanges` takes a segment when it reaches its first record and reads the records itself everywhere else,
 so the result is the same whether the thread is ahead, behind or off. The thread reads only the recorded words. The
 submission stops it and waits before the words are recycled (`PassSegmentsHold`).
+
+When the scan finishes in time, `HoldSceneStart` uses the total over all lists, including mesh draws.
+The vertex staging limit for a segment still counts only ordinary and indexed draws.
+The scan also indexes reports and resets by list and word offset. A sample counter starts counting
+again when the next matching command is a report, or when there is no matching command in the rest
+of the submission. A reset first makes the intervening samples unnecessary. The replay thread reads
+these results only after the worker publishes completion. An unfinished, cancelled or malformed scan
+keeps both original command walks available without a wait.
 
 Each segment also carries its ranges sorted by address and merged into runs (`MergeVertexRuns`): ranges on the same or on
 neighbouring 4 KiB pages form one run, so a run covers no page that none of its ranges touches. The replay thread asks
@@ -3089,6 +3111,13 @@ Handle reads (test in `compute_vulkan.cpp`): `ReadImageSet` finds the memory of 
 reads all texture and sampler words of the draw from it. A block with an inline update waiting, or one that is not wholly
 in the snapshot while a snapshot is active, is read word by word as before.
 
+Graphics pipelines with up to 16 single combined image slots record their stages, indices and shapes
+in binding order. Each texture set probe reads the current handles and hashes the same words in one pass.
+A confirmed hit can skip the final run of those image bindings. Interleaved buffers still run in order.
+A miss processes the entire layout using the words just read. Arrays, uniform or program handles, separate
+samplers, storage images and invalid slots keep the general reader. The plan contains no resource pointers
+or handle values and does not change the disk cache format. Tests are in `image_set_memo.cpp`.
+
 Short pipeline key (test in `pass_state.cpp`): with dynamic vertex input the
 canonical state holds zeros for attributes, strides and divisors. `ShortPipelineKey` leaves them out, so the memo of
 `ResolvePipeline` hashes and compares only the fields that can differ.
@@ -3104,9 +3133,32 @@ The key is every word plus the shape the shader declares. A set is used again on
 - each image has the same layout, format and `view_epoch` (raised when an image is recreated) and has not failed;
 - no image is a bound render target.
 
-Sets with storage images, feedback copies, stand-ins for missing textures, rescaled targets or a view that is not made
-yet are resolved in full every time. Counters: `texture sets: draws served from a remembered set / that looked their
-textures up`.
+Each draw context assigns a fresh generation to the immutable texture table at submission start.
+A texture slot remembers that generation. A matching ID and generation still require a live texture.
+A new submission rechecks the ID and serial against its own table, including empty and shorter tables.
+A collision or a destroyed texture follows the ordinary lookup.
+
+Each graphics queue records the storage pointers of its active color and depth attachments in
+`TargetStorages`. Both descriptor lookup and texture set reuse can reject unrelated images with a single mask
+test. A possible match always requires exact storage identity, including aliases that share storage. The active
+texture owns that storage for the lifetime of the binding. Replacing an image or view within that storage keeps
+its identity. `SetRenderTargets` refreshes the list after choosing the target scale and `RevertTargetScale`
+refreshes it when restoring native attachments. A future change to an attachment's storage must refresh the
+list too. The overlap, content, format, layout and view generation checks still run as before.
+
+The draw plan builds its storage index on the first call to `UseImage`. A texture set hit restores the
+image uses in their original order. If a bindless table adds more images, `UseImage` rebuilds the index
+from those uses before checking for a duplicate. The existing bindings keep their image indices.
+
+A set with one typed placeholder can retain its bindings once the scratch view exists. The source still has to
+pass every texture and attachment check. A weak reference lets the scratch texture expire during trimming.
+Reuse requires a live scratch with the same storage, layout, view key, format, view generation and handle.
+The plan retains the scratch storage and restores the copy request on every hit. The usual feedback checks
+still decide whether a changed source, an overwritten scratch or a new pass needs a copy.
+
+Sets with storage images, attachment feedback, multiple scratch bindings, stand-ins for missing textures,
+rescaled targets or a view that is not made yet are resolved in full every time. The counters are
+`texture sets: draws served from a remembered set / that looked their textures up`.
 
 ## Feedback copies per target epoch (`PruneFreshFeedback`)
 

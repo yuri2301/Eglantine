@@ -107,12 +107,14 @@ DrawContext::~DrawContext() {
     bindless.serial_slots.clear();
 }
 
-void DrawContext::BeginSubmission(DrawHost& host_, const VC::Submission& submission_) {
+void DrawContext::BeginSubmission(DrawHost& host_, const VC::Submission& submission_,
+                                  const PassSegments* scan) {
     host = &host_;
     submission = &submission_;
     usnap.Reset(submission_.uniform_snapshot.get(), submission_.seq);
     impl.uniform_snapshots.Activate(usnap);
     submission_scanned = false;
+    ++texture_snapshot_generation;
     replayed_draws = 0;
     uncounted_frame.reset();
     pass_open = false;
@@ -164,7 +166,7 @@ void DrawContext::BeginSubmission(DrawHost& host_, const VC::Submission& submiss
     }
     if (hold_scene_start) {
         try {
-            HoldSceneStart(frame);
+            HoldSceneStart(frame, scan);
         } catch (const std::exception& error) {
             LOG_WARNING(Render_Vulkan, "[nvn] scene start: {}", error.what());
         }
@@ -967,6 +969,7 @@ void DrawContext::SetRenderTargets(const VC::RecordHeader* header) {
         }
     }
     DecideTargetScale();
+    target_storages.Reset(color_targets, color_target_count, depth_target);
     pipeline_dirty = true;
     dynamic_dirty |= DIRTY_VIEWPORT | DIRTY_SCISSOR;
 }
@@ -1234,6 +1237,7 @@ void DrawContext::RevertTargetScale() {
     if (depth_target.native) {
         depth_target.texture = std::move(depth_target.native);
     }
+    target_storages.Reset(color_targets, color_target_count, depth_target);
     targets_scaled = false;
     pass_key_valid = false;
 }
@@ -1586,11 +1590,13 @@ void DrawContext::EndPass(BreakCause cause) {
         }
     }
     render_target_epoch.OnPassEnd(cause == BreakCause::FeedbackCopy);
-    if ((!staged_vertex.empty() || stage_covered_end != nullptr) &&
-        !StagedVertexSurvives(cause, pass_open && pass_shader_writes,
-                                                        pass_open && host->HostReportsPending(),
-                                                        Debug::Get().try_stage_span)) {
-        ClearStagedVertex();
+    if (!staged_vertex.empty() || stage_covered_end != nullptr) {
+        const bool mirrors_only = pass_open && staged_vertex.empty() && stage_scan.MirrorsOnly();
+        if (!StagedVertexSurvives(cause, pass_open && pass_shader_writes,
+                                  pass_open && host->HostReportsPending(),
+                                  Debug::Get().try_stage_span, mirrors_only)) {
+            ClearStagedVertex();
+        }
     }
     if (pass_open) {
         GpuProf::Flight* const prof = ProfFlight();
@@ -1796,9 +1802,17 @@ void DrawContext::OnPoolWrite(const Pool& pool, u64 offset, u64 size) {
     }
 }
 
-bool DrawContext::VertexMirrorServes(Pool& pool, u64 offset, u64 size) {
+bool DrawContext::VertexMirrorServes(Pool& pool, u64 offset, u64 size, bool collect_writes) {
+    PoolMirror* const mirror = pool.vram_mirror.get();
+    if (!mirror) {
+        return false;
+    }
+    const bool current = mirror->CurrentInOneWord(offset, size);
+    if (!current && collect_writes) {
+        impl.MirrorCollectCpuWrites(pool, *mirror, offset, size);
+    }
     return DirectVertexMirror(impl) && pool.backing == Pool::Backing::Imported &&
-           impl.MirrorCurrent(pool, offset, size) &&
+           (current || impl.MirrorCurrent(pool, offset, size)) &&
            !HasOverlappingShadow(pool, offset, offset + size);
 }
 
@@ -1820,7 +1834,6 @@ void DrawContext::StageVertexRanges() {
     const IndexStageFilter indices{.enabled = debug.index_stage,
                                    .uint8_indices = impl.device.IsExtIndexTypeUint8Supported()};
     const bool direct = DirectVertexMirror(impl);
-    u64 served_ranges = 0;
     BufferRef known;
     const u64 pool_generation = impl.pool_generation.load(std::memory_order_acquire);
     served_vertex.NextScan();
@@ -1839,33 +1852,24 @@ void DrawContext::StageVertexRanges() {
         } else {
             return false;
         }
-        if (pool->pending.load(std::memory_order_acquire) || !pool->vram_mirror) {
-            return false;
-        }
-        impl.MirrorCollectCpuWrites(*pool, *pool->vram_mirror, offset, size);
-        if (!VertexMirrorServes(*pool, offset, size)) {
+        if (pool->pending.load(std::memory_order_acquire) ||
+            !VertexMirrorServes(*pool, offset, size, true)) {
             return false;
         }
         staged_pages.Note(address, size);
         return true;
     };
     const auto served_run = [&](const VertexRun& run) {
-        if (!mirror_serves(run.address, run.size)) {
-            return false;
-        }
-        served_ranges += run.ranges;
-        return true;
+        return mirror_serves(run.address, run.size);
     };
     const auto served = [&](const VC::BufferRange& range) {
         if (served_vertex.Contains(range)) {
-            ++served_ranges;
             return true;
         }
         if (!mirror_serves(range.address, range.size)) {
             return false;
         }
         served_vertex.Note(range);
-        ++served_ranges;
         return true;
     };
     if (debug.try_stage_span) {
@@ -1881,6 +1885,7 @@ void DrawContext::StageVertexRanges() {
             [](VC::Op op) { return op != VC::Op::SetRenderTargets && OpKeepsPass(op); },
             stage_scan, served, host->HostPassSegments(), served_run);
     }
+    const u64 served_ranges = stage_scan.served_ranges;
     if (served_ranges != 0) {
         impl.stats.vram_bindings.fetch_add(served_ranges, std::memory_order_relaxed);
         impl.stats.vram_vertex_ranges.fetch_add(served_ranges, std::memory_order_relaxed);
@@ -2658,7 +2663,7 @@ u32 DrawContext::MostDraws() const {
     return static_cast<u32>((std::min)(words / smallest_draw, size_t{~u32{0}}));
 }
 
-void DrawContext::HoldSceneStart(u64 frame) {
+void DrawContext::HoldSceneStart(u64 frame, const PassSegments* scan) {
     constexpr std::chrono::seconds LOADING_ENDED{1};
     const auto start = std::chrono::steady_clock::now();
     if (Common::Loading::Active()) {
@@ -2669,7 +2674,8 @@ void DrawContext::HoldSceneStart(u64 frame) {
         uncounted_frame = frame;
         return;
     }
-    const u32 draws = CountDraws();
+    const auto counted = scan ? scan->DrawCount() : std::nullopt;
+    const u32 draws = counted ? *counted : CountDraws();
     const bool may_hold = scene_start.MayHold(draws, frame);
     scene_start.NoteDraws(draws, frame);
     if (!may_hold || draws == 0) {
@@ -3702,9 +3708,8 @@ bool DrawContext::ResolveBuffer(u64 address, u64 size, bool write, BufferRef& ou
     out.range = size;
     out.pool = pool;
     out.pool_offset = offset;
-    if (pool->backing == Pool::Backing::Mirror && size != 0 &&
-        !pool->HasPendingMirrorWrite(offset, size)) {
-        if (const Pool::SplitRun* run = pool->FindSplitRun(offset, size)) {
+    if (pool->backing == Pool::Backing::Mirror) {
+        if (const Pool::SplitRun* run = pool->FindReadableSplitRun(offset, size)) {
             out.buffer = *run->imported.buffer;
             out.offset = offset - run->offset;
             out.direct_imported = true;
@@ -4086,7 +4091,7 @@ bool DrawContext::PrepareDraw(u32 mode, u32 element_count, const IndexRange* ind
                 return false;
             }
             Pool& pool = *ref.pool;
-            if (direct_mirror && VertexMirrorServes(pool, ref.pool_offset, size)) {
+            if (direct_mirror && VertexMirrorServes(pool, ref.pool_offset, size, false)) {
                 ref.buffer = *pool.vram_mirror->buffer;
                 ref.offset = ref.pool_offset;
                 found = VtxCov::Mirror;

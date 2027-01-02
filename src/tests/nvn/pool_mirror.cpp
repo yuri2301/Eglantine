@@ -402,6 +402,34 @@ TEST_CASE("NVN Mario Kart World uses exact writes for small CPU-cached mirrors",
     CHECK_FALSE(PreferExactMirrorWrites(true, false, 4 * PAGE));
 }
 
+TEST_CASE("NVN pool mirror checks every page and the write epoch before reusing a range",
+          "[nvn][pool_mirror]") {
+    Vulkan::Nvn::PoolMirror mirror;
+    constexpr u64 size = 66 * PAGE + 1;
+    mirror.pages = MirrorPages{size};
+    Runs runs;
+    mirror.pages.TakeInvalid(0, size, runs);
+    CHECK_FALSE(mirror.CurrentInOneWord(0, PAGE));
+    auto writes = std::make_shared<std::atomic<u64>>(7);
+    mirror.write_epoch = writes;
+    mirror.epoch_clean = 7;
+    CHECK(mirror.CurrentInOneWord(0, 64 * PAGE));
+    CHECK(mirror.CurrentInOneWord(64 * PAGE, 2 * PAGE + 1));
+    CHECK_FALSE(mirror.CurrentInOneWord(0, 0));
+    CHECK_FALSE(mirror.CurrentInOneWord(size, 1));
+    CHECK_FALSE(mirror.CurrentInOneWord(size - 1, 2));
+    CHECK_FALSE(mirror.CurrentInOneWord(64 * PAGE - 1, 2));
+    REQUIRE(mirror.pages.AllValid(64 * PAGE - 1, 2));
+    mirror.pages.Invalidate(3 * PAGE, 1);
+    CHECK_FALSE(mirror.CurrentInOneWord(2 * PAGE, 3 * PAGE));
+    CHECK(mirror.CurrentInOneWord(4 * PAGE, 2 * PAGE));
+    writes->store(8, std::memory_order_release);
+    CHECK_FALSE(mirror.CurrentInOneWord(4 * PAGE, 2 * PAGE));
+    mirror.epoch_clean = 8;
+    CHECK(mirror.CurrentInOneWord(4 * PAGE, 2 * PAGE));
+    CHECK_FALSE(mirror.CurrentInOneWord(3 * PAGE, 1));
+}
+
 TEST_CASE("NVN pool mirror: a write after the last copy is still seen",
           "[nvn][pool_mirror][mirror-prefetch]") {
     using namespace Vulkan::Nvn;
@@ -424,8 +452,10 @@ TEST_CASE("NVN pool mirror: a write after the last copy is still seen",
         mirror.MarkWanted(SIZE, 2 * PAGE, 3 * PAGE);
         REQUIRE(take() == Runs{{2 * PAGE, 5 * PAGE}});
         REQUIRE(take().empty());
+        REQUIRE(mirror.CurrentInOneWord(2 * PAGE, 3 * PAGE));
 
         memory.Write(ADDRESS + 2 * PAGE, &value, sizeof(value));
+        CHECK_FALSE(mirror.CurrentInOneWord(2 * PAGE, 3 * PAGE));
         memory.Write(ADDRESS + 3 * PAGE, &value, sizeof(value));
         CollectMirrorWrites(mirror, memory, ADDRESS, SIZE, 0, SIZE);
         mirror.MarkWanted(SIZE, 2 * PAGE, 3 * PAGE);
@@ -436,6 +466,7 @@ TEST_CASE("NVN pool mirror: a write after the last copy is still seen",
 
         CHECK(take() == Runs{{2 * PAGE, 5 * PAGE}});
         CHECK(mirror.pages.AllValid(2 * PAGE, 3 * PAGE));
+        CHECK(mirror.CurrentInOneWord(2 * PAGE, 3 * PAGE));
         REQUIRE(take().empty());
 
         for (u64 page = 2; page < 5; ++page) {

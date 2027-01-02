@@ -298,3 +298,10 @@ The route differed between rows, so this is a trend, not a benchmark.
 
 - 60 fps in light scenes, 40 to 50 in larger ones and about 29 in the heaviest (p50 34.5 ms). There the replay thread needs 27.7 ms of CPU per frame, 23.4 of it for draws.
 - Ten upstream commits that lower the cost per draw were taken over one by one. `37cd75360f` measured 14.7 to 12.7 ms at 9,000 draws in this game. Not taken: `888571048c` and `ba55fdc39d`, which need larger changes.
+
+## Draw replay on 0.6.4 (January 2)
+
+- Mario Kart World and Bananza are both held back by the CPU work of the replay thread. On 0.6.3 Mario Kart World averaged 52.0 fps over 8 minutes (12.0 ms replay per frame, no change from 0.6.2), and Bananza 52.9 fps over 11 minutes with a low of 31.5.
+- 0.6.4 takes over upstream `888571048c`: it reuses the pass scan for draw and counter lookups, checks texture slots once per submission and remembers more image sets. Its gathering of vertex data across split mappings, texture table memo and page heat tests belong to other commits and were left out.
+- Not taken: the later replay commits up to `a4f18a12a5`, which build on larger changes. Upstream measured Bananza's map at about 38 to 40 fps with that one.
+- To fall back: 0.6.3 (`12354eb72e`).

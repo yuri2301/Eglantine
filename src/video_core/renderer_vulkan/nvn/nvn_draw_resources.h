@@ -216,13 +216,15 @@ enum class BreakCause : u32 {
 
 [[nodiscard]] constexpr bool StagedVertexSurvives(BreakCause cause, bool pass_shader_writes,
                                                   bool reports_pending,
-                                                  bool mesh_convert_survives = false) {
+                                                  bool span = false, bool mirrors_only = false) {
     if (pass_shader_writes || reports_pending) {
         return false;
     }
     switch (cause) {
     case BreakCause::MeshIndirectConvert:
-        return mesh_convert_survives;
+        return span;
+    case BreakCause::RenderCondition:
+        return span && mirrors_only;
     case BreakCause::SetRenderTargets:
     case BreakCause::FeedbackCopy:
     case BreakCause::LayoutChange:

@@ -120,10 +120,16 @@ struct VertexStageScan {
     u64 bytes{};
     bool capped{};
     const u64* end{};
+    u64 served_ranges{};
     std::vector<VertexRun> open_runs;
     Common::unordered_map<u64, size_t> index;
 
+    [[nodiscard]] bool MirrorsOnly() const {
+        return served_ranges != 0 && ranges.empty() && !capped;
+    }
+
     void Clear() {
+        served_ranges = 0;
         ranges.clear();
         index.clear();
         draws = 0;
@@ -175,8 +181,11 @@ void ScanPassVertexRanges(std::span<const u64> records,
     namespace VC = VideoCommon::Nvn;
     out.Clear();
     const auto add = [&](const VC::BufferRange& range) {
-        if (range.address == 0 || range.size == 0 || range.size > limits.max_range_bytes ||
-            served(range)) {
+        if (range.address == 0 || range.size == 0 || range.size > limits.max_range_bytes) {
+            return;
+        }
+        if (served(range)) {
+            ++out.served_ranges;
             return;
         }
         const auto [it, inserted] = out.index.try_emplace(range.address, out.ranges.size());
@@ -211,7 +220,9 @@ void ScanPassVertexRanges(std::span<const u64> records,
         if (const PassSegment* const segment = segments.At(before)) {
             out.open_runs.clear();
             for (const VertexRun& run : segment->runs) {
-                if (!served_run(run)) {
+                if (served_run(run)) {
+                    out.served_ranges += run.ranges;
+                } else {
                     out.open_runs.push_back(run);
                 }
             }

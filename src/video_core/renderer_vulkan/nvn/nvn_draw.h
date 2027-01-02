@@ -10,6 +10,7 @@
 #include <bitset>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <memory>
@@ -73,12 +74,69 @@ struct StageBindings {
     u64 program_serial{};
 };
 
+struct TextureSlot {
+    u32 id{~0u};
+    TextureInfo info{};
+    u64 snapshot{};
+    std::shared_ptr<Texture> texture;
+
+    [[nodiscard]] bool Serves(u32 requested, u64 generation, const VC::IdSnapshot& ids,
+                              u64& missing_serial) {
+        const bool live = requested == id && texture && texture->live;
+        if (live && snapshot == generation) {
+            return true;
+        }
+        missing_serial = requested < ids.size() ? ids[requested] : 0;
+        if (live && missing_serial != 0 && texture->serial == missing_serial) {
+            snapshot = generation;
+            return true;
+        }
+        return false;
+    }
+};
+
 struct TargetBinding {
     VC::RenderTargetRef ref{};
     VC::RenderTargetRef game_ref{};
     std::shared_ptr<Texture> texture;
     bool alias{false};
     std::shared_ptr<Texture> native;
+};
+
+class TargetStorages {
+public:
+    void Reset(const std::array<TargetBinding, MAX_COLOR_TARGETS>& colors, u32 color_count,
+               const TargetBinding& depth) noexcept {
+        candidates = 0;
+        count = 0;
+        for (const TargetBinding& color : std::span{colors}.first(color_count)) {
+            Add(color);
+        }
+        Add(depth);
+    }
+
+    [[nodiscard]] bool Contains(const Storage* storage) const noexcept {
+        return (candidates & Bit(storage)) != 0 &&
+               std::ranges::contains(std::span{entries}.first(count), storage);
+    }
+
+private:
+    [[nodiscard]] static u64 Bit(const Storage* storage) noexcept {
+        const auto address = reinterpret_cast<std::uintptr_t>(storage);
+        return u64{1} << (((address >> 6) ^ (address >> 13)) & 63);
+    }
+
+    void Add(const TargetBinding& target) noexcept {
+        if (target.texture) {
+            const Storage* const storage = target.texture->storage.get();
+            entries[count++] = storage;
+            candidates |= Bit(storage);
+        }
+    }
+
+    std::array<const Storage*, MAX_COLOR_TARGETS + 1> entries{};
+    u64 candidates{};
+    size_t count{};
 };
 
 struct MirrorUploadSpan {
@@ -298,7 +356,8 @@ public:
     DrawContext(Context::Impl& impl, u32 queue);
     ~DrawContext();
 
-    void BeginSubmission(DrawHost& host, const VC::Submission& submission);
+    void BeginSubmission(DrawHost& host, const VC::Submission& submission,
+                         const PassSegments* scan = nullptr);
     void EndSubmission();
 
     void OnSegmentBegin(bool keep_shadows = false);
@@ -319,8 +378,7 @@ public:
     }
     void DebugEndFrame();
     [[nodiscard]] static constexpr bool IsDraw(VC::Op op) noexcept {
-        return op == VC::Op::Draw || op == VC::Op::DrawIndexed ||
-               op == VC::Op::DrawMeshTasks;
+        return IsDrawRecord(op);
     }
     void NoteRecord(VC::Op op) noexcept {
         replayed_draws += IsDraw(op) ? 1 : 0;
@@ -652,7 +710,9 @@ private:
         VkFormat format;
     };
     bool ShapeOf(const TargetBinding& target, bool is_depth, AttachmentShape& out);
-    [[nodiscard]] bool IsBoundTarget(const Storage* storage) const;
+    [[nodiscard]] bool IsBoundTarget(const Storage* storage) const noexcept {
+        return target_storages.Contains(storage);
+    }
     [[nodiscard]] bool TargetOverlapsView(const Storage& storage, const ViewKey& key) const;
     void RecordFeedbackCopies(DrawPlan& plan);
     void PruneFreshFeedback(DrawPlan& plan);
@@ -698,7 +758,7 @@ private:
     void FindAbsentShapes();
     [[nodiscard]] u32 CountDraws() const;
     [[nodiscard]] u32 MostDraws() const;
-    void HoldSceneStart(u64 frame);
+    void HoldSceneStart(u64 frame, const PassSegments* scan);
     void ReportBacklog(u64 frame);
     void NoteShapeScan(std::chrono::nanoseconds elapsed);
     void NoteSkippedTarget(u64 frame);
@@ -869,12 +929,7 @@ private:
     [[nodiscard]] BufferBinding ResolveStorageBinding(const VC::DescriptorBinding& binding,
                                                       u32 element) const;
     mutable HandleStorageMemo<VC::HandleProgramBuffer> handle_storage_memo;
-    struct TextureSlot {
-        u32 id{~0u};
-        TextureInfo info{};
-        u64 serial{};
-        std::shared_ptr<Texture> texture;
-    };
+    u64 texture_snapshot_generation{};
     [[nodiscard]] const TextureSlot& LookupTexture(u32 id) const;
     [[nodiscard]] const std::shared_ptr<Texture>& TextureOfId(u32 id) const;
     mutable std::array<TextureSlot, 4096> texture_slots{};
@@ -898,6 +953,7 @@ private:
 
     std::array<TargetBinding, MAX_COLOR_TARGETS> color_targets{};
     TargetBinding depth_target{};
+    TargetStorages target_storages;
     u32 color_target_count{};
     std::array<VC::ViewportRect, MAX_VIEWPORTS> viewports{};
     std::array<VC::ScissorRect, MAX_VIEWPORTS> scissors{};
@@ -1138,7 +1194,7 @@ private:
     std::vector<StageRun> stage_runs;
     std::vector<VertexStageTask> stage_tasks;
     std::vector<VkBufferCopy> stage_regions;
-    [[nodiscard]] bool VertexMirrorServes(Pool& pool, u64 offset, u64 size);
+    [[nodiscard]] bool VertexMirrorServes(Pool& pool, u64 offset, u64 size, bool collect_writes);
     [[nodiscard]] bool StagedMirrorCurrent(const StagedRange& staged, Pool& pool, u64 offset,
                                            u64 size);
     void StageVertexRanges();

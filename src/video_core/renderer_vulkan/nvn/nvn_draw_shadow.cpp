@@ -377,8 +377,7 @@ void DrawContext::ApplyMirrors(DrawPlan& plan, bool allow_create) {
               (mirror->storage ||
                mirror->ubo_thrash_present == impl.stats.presents.load(std::memory_order_relaxed)) &&
               mirror->wanted->CoversSingleWord(use.offset, use.size))) &&
-            mirror->write_epoch && mirror->pages.CoversSingleWord(use.offset, use.size) &&
-            mirror->write_epoch->load(std::memory_order_acquire) == mirror->epoch_clean) {
+            mirror->CurrentInOneWord(use.offset, use.size)) {
             serve(use, *mirror->buffer);
             continue;
         }

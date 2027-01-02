@@ -15,6 +15,7 @@
 #include <span>
 #include <thread>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -31,6 +32,106 @@
 namespace {
 
 using Vulkan::Nvn::PassBoundState;
+
+TEST_CASE("NVN texture slots recheck new submissions, collisions and destroyed textures",
+          "[nvn][pass_state]") {
+    using namespace Vulkan::Nvn;
+    const auto table = [](u64 serial) {
+        auto ids = std::make_shared<std::vector<u64>>(4098);
+        (*ids)[1] = serial;
+        (*ids)[4097] = 55;
+        return VC::IdSnapshot{std::move(ids)};
+    };
+    TextureSlot slot{.id = 1, .snapshot = 7, .texture = std::make_shared<Texture>()};
+    slot.texture->serial = 44;
+    const auto first = table(44);
+    u64 missing = 0;
+    CHECK(slot.Serves(1, 7, first, missing));
+    CHECK(missing == 0);
+    CHECK_FALSE(slot.Serves(4097, 7, first, missing));
+    CHECK(missing == 55);
+    CHECK(slot.Serves(1, 8, table(44), missing));
+    CHECK(slot.snapshot == 8);
+    CHECK_FALSE(slot.Serves(1, 9, table(66), missing));
+    CHECK(missing == 66);
+    CHECK_FALSE(slot.Serves(1, 10, table(0), missing));
+    CHECK(missing == 0);
+    CHECK_FALSE(slot.Serves(1, 11, {}, missing));
+    CHECK(missing == 0);
+    CHECK(slot.Serves(1, 12, first, missing));
+    slot.texture->live = false;
+    CHECK_FALSE(slot.Serves(1, 12, first, missing));
+    CHECK(missing == 44);
+    slot.texture.reset();
+    CHECK_FALSE(slot.Serves(1, 12, first, missing));
+}
+
+TEST_CASE("NVN target membership follows active views, scale changes and unbinding",
+          "[nvn][pass_state]") {
+    using namespace Vulkan::Nvn;
+    const auto make_texture = [] {
+        auto texture = std::make_shared<Texture>();
+        texture->storage = std::make_shared<Storage>();
+        return texture;
+    };
+    TargetStorages targets;
+    std::array<TargetBinding, MAX_COLOR_TARGETS> colors{};
+    TargetBinding depth;
+    const auto native = make_texture();
+    const auto scaled = make_texture();
+    const auto alias = std::make_shared<Texture>();
+    alias->storage = native->storage;
+    colors[1].texture = alias;
+    colors.back().texture = make_texture();
+    depth.texture = make_texture();
+    const auto* const depth_storage = depth.texture->storage.get();
+    CHECK_FALSE(targets.Contains(native->storage.get()));
+    targets.Reset(colors, 2, depth);
+    CHECK(targets.Contains(native->storage.get()));
+    CHECK_FALSE(targets.Contains(colors.back().texture->storage.get()));
+    CHECK(targets.Contains(depth_storage));
+    colors[1].native = native;
+    colors[1].texture = scaled;
+    targets.Reset(colors, 2, depth);
+    CHECK(targets.Contains(scaled->storage.get()));
+    CHECK_FALSE(targets.Contains(native->storage.get()));
+    colors[1].texture = std::move(colors[1].native);
+    targets.Reset(colors, 2, {});
+    CHECK_FALSE(targets.Contains(scaled->storage.get()));
+    CHECK(targets.Contains(native->storage.get()));
+    CHECK_FALSE(targets.Contains(depth_storage));
+    targets.Reset(colors, 0, {});
+    CHECK_FALSE(targets.Contains(native->storage.get()));
+}
+
+TEST_CASE("NVN target membership resolves address collisions exactly", "[nvn][pass_state]") {
+    using namespace Vulkan::Nvn;
+    TargetStorages targets;
+    std::array<TargetBinding, MAX_COLOR_TARGETS> colors{};
+    std::array<std::shared_ptr<Texture>, 65> textures;
+    for (auto& texture : textures) {
+        texture = std::make_shared<Texture>();
+        texture->storage = std::make_shared<Storage>();
+    }
+    for (const auto& bound : textures) {
+        colors.front().texture = bound;
+        targets.Reset(colors, 1, {});
+        for (const auto& candidate : textures) {
+            REQUIRE(targets.Contains(candidate->storage.get()) == (candidate == bound));
+        }
+    }
+    for (size_t i = 0; i < colors.size(); ++i) {
+        colors[i].texture = textures[i];
+    }
+    TargetBinding depth;
+    depth.texture = textures.back();
+    targets.Reset(colors, MAX_COLOR_TARGETS, depth);
+    for (const auto& color : colors) {
+        CHECK(targets.Contains(color.texture->storage.get()));
+    }
+    CHECK(targets.Contains(depth.texture->storage.get()));
+    CHECK_FALSE(targets.Contains(textures[MAX_COLOR_TARGETS]->storage.get()));
+}
 
 TEST_CASE("NVN staged input rejects distant writes and keeps physical aliases", "[nvn][vertex]") {
     Vulkan::Nvn::StagedVertexPages pages;
@@ -950,6 +1051,57 @@ TEST_CASE("NVN vertex staging: a mesh indirect conversion break keeps the copies
     CHECK(StagedVertexSurvives(BreakCause::SetRenderTargets, false, false, true));
 }
 
+TEST_CASE("NVN render conditions preserve only a fully mirrored vertex scan",
+          "[nvn][pass_state]") {
+    using namespace Vulkan::Nvn;
+    Records list;
+    list.BindVertex(0, {{0x10000, 0x100}, {0x10200, 0x100}});
+    list.Draws(1);
+    list.Add(VC::Op::SetRenderCondition, u64{0});
+    list.BindVertex(0, {{0x20000, 0x100}});
+    list.Draws(1);
+    list.End();
+
+    std::vector<std::vector<u64>> lists{list.words};
+    PassSegments segments{lists, NO_INDICES};
+    segments.Run(KeepsPass);
+    VertexStageScan scan;
+    const auto check = [&](bool all, const VertexStageLimits& limits) {
+        const auto served = [&](const VC::BufferRange& range) {
+            return all || range.address < 0x20000;
+        };
+        const auto served_run = [&](const VertexRun& run) { return run.address < 0x20000; };
+        ScanPassVertexRanges(lists[0], {}, limits, NO_INDICES, SpanWindow{KeepsPass}, scan,
+                             served, segments.CursorOf(0, lists[0]), served_run);
+    };
+    check(true, LIMITS);
+    REQUIRE(scan.draws == 2);
+    REQUIRE(scan.served_ranges == 3);
+    REQUIRE(scan.MirrorsOnly());
+    constexpr auto cause = BreakCause::RenderCondition;
+    CHECK(StagedVertexSurvives(cause, false, false, true, scan.MirrorsOnly()));
+    CHECK_FALSE(StagedVertexSurvives(cause, false, false, true, false));
+    CHECK_FALSE(StagedVertexSurvives(cause, false, false, false, true));
+    CHECK_FALSE(StagedVertexSurvives(cause, false, true, true, true));
+    CHECK_FALSE(StagedVertexSurvives(cause, true, false, true, true));
+    CHECK_FALSE(StagedVertexSurvives(BreakCause::SegmentEnd, false, false, true, true));
+    CHECK_FALSE(StagedVertexSurvives(BreakCause::Barrier, false, false, true, true));
+
+    check(false, LIMITS);
+    CHECK(scan.served_ranges == 2);
+    REQUIRE(scan.ranges.size() == 1);
+    CHECK(scan.ranges.front().address == 0x20000);
+    CHECK_FALSE(scan.MirrorsOnly());
+    auto capped = LIMITS;
+    capped.max_total_bytes = 0;
+    check(false, capped);
+    CHECK(scan.ranges.empty());
+    CHECK(scan.capped);
+    CHECK_FALSE(scan.MirrorsOnly());
+    scan.Clear();
+    CHECK_FALSE(scan.MirrorsOnly());
+}
+
 TEST_CASE("NVN vertex staging span: the window goes on past render target changes",
           "[nvn][pass_state]") {
     Records list;
@@ -1263,6 +1415,26 @@ TEST_CASE("NVN draw buffers: a range in the pool of the last draw needs no looku
     pool.upload_pending = false;
     pool.backing = Pool::Backing::Mirror;
     CHECK_FALSE(RebaseInPool(known, 0x10100, 0x200, out));
+}
+
+TEST_CASE("NVN mirror reads require a covering split with no pending GPU writes",
+          "[nvn][pass_state]") {
+    Vulkan::Nvn::Pool pool;
+    pool.backing = Vulkan::Nvn::Pool::Backing::Mirror;
+    CHECK(pool.FindReadableSplitRun(0x400, 0x100) == nullptr);
+    auto& run = pool.split_runs.emplace_back();
+    run.offset = 0x300;
+    run.size = 0x300;
+    CHECK(pool.FindReadableSplitRun(0x300, 0x300) == &run);
+    CHECK(pool.FindReadableSplitRun(0x300, 0) == nullptr);
+    CHECK(pool.FindReadableSplitRun(0x400, 0x201) == nullptr);
+    CHECK(pool.FindReadableSplitRun(~u64{0}, 2) == nullptr);
+    pool.gpu_dirty.push_back({0x500, 0x520, 1});
+    CHECK(pool.FindReadableSplitRun(0x400, 0x100) == &run);
+    CHECK(pool.FindReadableSplitRun(0x400, 0x101) == nullptr);
+    CHECK(pool.FindReadableSplitRun(0x520, 0x80) == &run);
+    pool.gpu_dirty.clear();
+    CHECK(pool.FindReadableSplitRun(0x400, 0x101) == &run);
 }
 
 TEST_CASE("NVN vertex staging: merged runs cover only the pages of their ranges",

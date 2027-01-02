@@ -232,19 +232,18 @@ TextureInfo InfoOfTexture(const Texture& texture) {
 
 }
 
-const DrawContext::TextureSlot& DrawContext::LookupTexture(u32 id) const {
+const TextureSlot& DrawContext::LookupTexture(u32 id) const {
     static const TextureSlot none;
-    if (!submission || id == 0 || id >= submission->texture_pool_snapshot.size()) {
-        return none;
-    }
-    const u64 serial = submission->texture_pool_snapshot[id];
-    if (serial == 0) {
+    if (!submission || id == 0) {
         return none;
     }
     TextureSlot& slot = texture_slots[id % texture_slots.size()];
-    if (slot.id == id && slot.serial == serial && slot.texture &&
-        (texture_slots_cleaned_epoch == impl.texture_epoch || slot.texture->live)) {
+    u64 serial{};
+    if (slot.Serves(id, texture_snapshot_generation, submission->texture_pool_snapshot, serial)) {
         return slot;
+    }
+    if (serial == 0) {
+        return none;
     }
     const auto it = impl.textures.find(serial);
     if (it == impl.textures.end()) {
@@ -252,7 +251,8 @@ const DrawContext::TextureSlot& DrawContext::LookupTexture(u32 id) const {
     }
     const Texture& texture = *it->second;
     const bool valid = texture.storage || IsTextureBuffer(texture);
-    slot = {id, valid ? InfoOfTexture(texture) : TextureInfo{}, serial, it->second};
+    slot = {id, valid ? InfoOfTexture(texture) : TextureInfo{}, texture_snapshot_generation,
+            it->second};
     return slot;
 }
 
@@ -1485,9 +1485,10 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
     const bool rescaling = impl.RescaleFactor().Active();
     u32 texture_index = 0;
     u32 image_index = 0;
+    const CombinedImageReads& reads = pipe.combined_images;
     const bool images_read =
         graphics && pass_open && !rescaling && !diag_bindings && plan.images.empty() &&
-        plan.bindings.empty() && !Debug::Tracing() && ReadImageSet(layout);
+        plan.bindings.empty() && !Debug::Tracing() && (reads.count != 0 || ReadImageSet(layout));
     const auto texture_at = [&](u32 id) -> const std::shared_ptr<Texture>& {
         return TextureOfId(id);
     };
@@ -1495,14 +1496,22 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
     u64 image_set_hash = 0;
     const ImageSetMemo::Set* image_set = nullptr;
     if (images_read) {
-        image_set_hash = ImageSetMemo::HashOf(image_words);
+        image_set_hash = reads.count != 0 ? ImageSetMemo::ReadCombined(reads, stages, image_words)
+                                          : ImageSetMemo::HashOf(image_words);
         image_set = image_sets.Find(image_words, image_set_hash, CurrentImageSetStamp(), texture_at,
                                     sampler_at,
                                     [&](const Storage* storage) { return IsBoundTarget(storage); });
+        if (image_set && !ImageSetMemo::Serve(*image_set, plan, scratch_images)) {
+            image_set = nullptr;
+        }
         if (image_set != nullptr) {
-            ImageSetMemo::Serve(*image_set, plan, scratch_images);
             for (const DrawPlan::ImageBinding& binding : plan.bindings) {
-                impl.NoteUse(*binding.texture, plan.flight->seq);
+                if (binding.scratch) {
+                    binding.texture->storage->last_used_present =
+                        impl.stats.presents.load(std::memory_order_relaxed);
+                } else {
+                    impl.NoteUse(*binding.texture, plan.flight->seq);
+                }
             }
             if (image_set->tracked_images) {
                 counters.sampled_in_general += ImageSetMemo::SampledInGeneral(*image_set);
@@ -1513,7 +1522,8 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
         }
     }
     size_t image_word = 0;
-    for (const VC::DescriptorBinding& binding : layout.bindings) {
+    const auto pending = reads.Pending(layout.bindings, image_set != nullptr);
+    for (const VC::DescriptorBinding& binding : pending) {
         const u32 stage = static_cast<u32>(binding.stage);
         const u32 count = binding.count;
         switch (binding.kind) {
@@ -1985,7 +1995,9 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                                 const u32 use_index = plan.UseImage(made->storage, typed_layout);
                                 info.imageLayout = typed_layout;
-                                plan.images_resolved = false;
+                                info.imageView = ImageSetMemo::PlaceholderView(*made->texture,
+                                                                               typed_key);
+                                plan.images_resolved &= info.imageView != VK_NULL_HANDLE;
                                 plan.bindings.push_back({static_cast<u32>(scratch_images.size()),
                                                          use_index, made->texture.get(), typed_key,
                                                          DummyViewType(binding.type), is_image,
@@ -2232,7 +2244,7 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
             continue;
         }
     }
-    if (images_read && image_set == nullptr && plan.images_resolved && plan.feedback.empty()) {
+    if (images_read && image_set == nullptr && plan.images_resolved) {
         image_sets.Keep(image_words, image_set_hash, CurrentImageSetStamp(), plan, scratch_images,
                         texture_at, sampler_at,
                         [&](const Storage* storage) { return IsBoundTarget(storage); });
@@ -2547,15 +2559,6 @@ VkBufferView DrawContext::TexelBufferView(const Texture* texture) {
     return handle;
 }
 
-bool DrawContext::IsBoundTarget(const Storage* storage) const {
-    for (u32 i = 0; i < color_target_count; ++i) {
-        if (color_targets[i].texture && color_targets[i].texture->storage.get() == storage) {
-            return true;
-        }
-    }
-    return depth_target.texture && depth_target.texture->storage.get() == storage;
-}
-
 bool DrawContext::TargetOverlapsView(const Storage& storage, const ViewKey& key) const {
     const auto overlaps = [&](const TargetBinding& target) {
         if (!target.texture || target.texture->storage.get() != &storage) {
@@ -2821,6 +2824,7 @@ bool DrawContext::RepeatsDescriptors(const GraphicsPipeline& active, const DrawP
             const PoolMirror* const mirror = pool.vram_mirror.get();
             return !use.redirected || mirror == nullptr ||
                    scratch_buffers[use.info_index].buffer != *mirror->buffer ||
+                   mirror->CurrentInOneWord(use.offset, use.size) ||
                    impl.MirrorCurrent(pool, use.offset, use.size);
         });
 }

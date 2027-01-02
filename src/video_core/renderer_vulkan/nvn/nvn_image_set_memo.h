@@ -5,13 +5,18 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
+#include <memory>
 #include <span>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "common/common_types.h"
 #include "video_core/nvn/shader/nvn_driver_layout.h"
 #include "video_core/renderer_vulkan/nvn/nvn_draw_plan.h"
 #include "video_core/renderer_vulkan/nvn/nvn_impl.h"
+#include "video_core/renderer_vulkan/nvn/nvn_pipeline_cache.h"
 
 namespace Vulkan::Nvn {
 
@@ -44,7 +49,7 @@ struct ImageSetStamp {
 
 class ImageSetMemo {
 public:
-    static constexpr size_t MAX_IMAGES = 16;
+    static constexpr size_t MAX_IMAGES = CombinedImageReads::MAX_IMAGES;
     static constexpr size_t SETS = 1024;
 
     struct Item {
@@ -57,6 +62,26 @@ public:
         VkImageLayout storage_layout{};
     };
 
+    struct Placeholder {
+        std::weak_ptr<Texture> texture;
+        u32 index{MAX_IMAGES};
+        u32 layers{};
+        bool row{};
+    };
+
+    [[nodiscard]] static VkImageView PlaceholderView(Texture& texture, const ViewKey& key) {
+        const Storage& storage = *texture.storage;
+        DescriptorView& view = texture.descriptor;
+        if (view.storage != &storage || view.storage_format != storage.host.format ||
+            view.key != key) {
+            view = {.storage = &storage, .storage_format = storage.host.format, .key = key};
+        }
+        if (view.epoch != storage.view_epoch || storage.image_failed) {
+            return VK_NULL_HANDLE;
+        }
+        return view.view;
+    }
+
     struct Set {
         u64 hash{};
         u32 count{};
@@ -67,17 +92,28 @@ public:
         std::array<VkDescriptorImageInfo, MAX_IMAGES> infos;
         std::array<DrawPlan::ImageUse, MAX_IMAGES> images;
         std::array<DrawPlan::ImageBinding, MAX_IMAGES> bindings;
-        std::array<u32, 64> heads;
         bool tracked_images{};
+        Placeholder placeholder;
     };
 
     [[nodiscard]] static u64 HashOf(std::span<const ImageSetWord> words) {
-        u64 hash = 0x9E3779B97F4A7C15ull ^ words.size();
-        for (const ImageSetWord& word : words) {
-            hash = (hash ^ (u64{word.sampler} << 32 | word.texture)) * 0xff51afd7ed558ccdull;
-            hash = (hash ^ (hash >> 32) ^ word.shape) * 0xc4ceb9fe1a85ec53ull;
-        }
-        return hash ^ (hash >> 29);
+        return Hash(words.size(), [&](size_t i) { return words[i]; });
+    }
+
+    template <typename Stage, size_t N>
+    [[nodiscard]] static u64 ReadCombined(const CombinedImageReads& reads,
+                                          const std::array<Stage, N>& stages,
+                                          std::vector<ImageSetWord>& words) {
+        static_assert(N >= VC::ShaderStageCount);
+        static_assert(std::tuple_size_v<decltype(Stage::combined)> >= VC::CombinedHandleSlots);
+        words.resize(reads.count);
+        return Hash(reads.count, [&](size_t i) {
+            const auto& slot = reads.slots[i];
+            const u32 handle = static_cast<u32>(stages[slot.stage].combined[slot.index]);
+            const u32 shape = ImageSetWord::ShapeOf(slot.type, 1, slot.is_integer, false);
+            words[i] = {handle, 0, shape};
+            return words[i];
+        });
     }
 
     template <typename TextureAt, typename SamplerAt, typename IsTarget>
@@ -127,17 +163,41 @@ public:
             plan.bindings.size() != words.size() || plan.images.size() > words.size()) {
             return;
         }
+        if (plan.feedback.size() > 1) {
+            return;
+        }
+        const auto* copy = plan.feedback.empty() ? nullptr : &plan.feedback.front();
+        if (copy && ((!copy->retype_layers && !copy->retype_row) || copy->level != 0 ||
+                     copy->levels != 1 || copy->layer != 0 || copy->layers != 1)) {
+            return;
+        }
         if (sets.empty()) {
             sets.resize(SETS);
         }
         Set& set = sets[hash % SETS];
         set.count = 0;
+        set.placeholder = {};
         for (size_t i = 0; i < words.size(); ++i) {
             const auto& texture = texture_at(words[i].TextureId());
             const u64 sampler = sampler_at(words[i].SamplerId());
-            if (!texture || texture.get() != plan.bindings[i].texture || !texture->storage ||
-                texture->storage->scale_owner != nullptr || sampler == 0 ||
-                is_target(texture->storage.get())) {
+            if (!texture || !texture->storage || texture->storage->scale_owner != nullptr ||
+                sampler == 0 || is_target(texture->storage.get())) {
+                return;
+            }
+            const auto& binding = plan.bindings[i];
+            if (binding.scratch) {
+                if (!copy || set.placeholder.index != MAX_IMAGES || binding.is_image ||
+                    binding.index != i || binding.use_index >= plan.images.size() ||
+                    texture->storage != copy->source || !copy->scratch_texture ||
+                    copy->scratch_texture.get() != binding.texture || !copy->scratch ||
+                    copy->scratch_texture->storage != copy->scratch ||
+                    plan.images[binding.use_index].storage != copy->scratch.get() ||
+                    !infos[i].imageView) {
+                    return;
+                }
+                set.placeholder = {copy->scratch_texture, binding.index, copy->retype_layers,
+                                   copy->retype_row};
+            } else if (texture.get() != binding.texture) {
                 return;
             }
             const Storage& storage = *texture->storage;
@@ -151,11 +211,13 @@ public:
                 .storage_layout = storage.current_layout,
             };
         }
+        if (copy && set.placeholder.index == MAX_IMAGES) {
+            return;
+        }
         std::ranges::copy(words, set.words.begin());
         std::ranges::copy(infos, set.infos.begin());
         std::ranges::copy(plan.images, set.images.begin());
         std::ranges::copy(plan.bindings, set.bindings.begin());
-        set.heads = plan.image_heads;
         set.tracked_images = plan.tracked_images;
         set.uses = static_cast<u32>(plan.images.size());
         set.stamp = stamp;
@@ -163,24 +225,53 @@ public:
         set.count = static_cast<u32>(words.size());
     }
 
-    static void Serve(const Set& set, DrawPlan& plan,
-                      std::vector<VkDescriptorImageInfo>& infos) {
-        plan.images.assign(set.images.begin(), set.images.begin() + set.uses);
+    [[nodiscard]] static bool Serve(const Set& set, DrawPlan& plan,
+                                    std::vector<VkDescriptorImageInfo>& infos) {
+        const auto& copy = set.placeholder;
+        if (copy.index != MAX_IMAGES) {
+            const auto& binding = set.bindings[copy.index];
+            const auto& info = set.infos[copy.index];
+            auto scratch = copy.texture.lock();
+            if (!scratch || !scratch->storage ||
+                scratch->storage.get() != set.images[binding.use_index].storage ||
+                scratch->storage->current_layout != info.imageLayout ||
+                PlaceholderView(*scratch, binding.key) != info.imageView) {
+                return false;
+            }
+            plan.feedback.push_back({set.items[copy.index].texture->storage, scratch->storage,
+                                     std::move(scratch), 0, 1, 0, 1, copy.layers, copy.row});
+        }
+        plan.RestoreImages(std::span{set.images}.first(set.uses));
         plan.bindings.assign(set.bindings.begin(), set.bindings.begin() + set.count);
-        plan.image_heads = set.heads;
         plan.tracked_images |= set.tracked_images;
         infos.assign(set.infos.begin(), set.infos.begin() + set.count);
         for (u32 i = 0; i < set.count; ++i) {
-            plan.flight->RetainStorage(set.items[i].texture->storage);
+            plan.flight->RetainStorage(set.bindings[i].texture->storage);
         }
+        return true;
     }
 
     [[nodiscard]] static u64 SampledInGeneral(const Set& set) {
-        return std::ranges::count(std::span{set.items}.first(set.count), VK_IMAGE_LAYOUT_GENERAL,
-                                  &Item::storage_layout);
+        const auto count = std::ranges::count(std::span{set.items}.first(set.count),
+                                              VK_IMAGE_LAYOUT_GENERAL, &Item::storage_layout);
+        const bool placeholder_in_general =
+            set.placeholder.index != MAX_IMAGES &&
+            set.items[set.placeholder.index].storage_layout == VK_IMAGE_LAYOUT_GENERAL;
+        return static_cast<u64>(count - placeholder_in_general);
     }
 
 private:
+    template <typename Read>
+    [[nodiscard]] static u64 Hash(size_t count, Read&& read) {
+        u64 hash = 0x9E3779B97F4A7C15ull ^ count;
+        for (size_t i = 0; i < count; ++i) {
+            const ImageSetWord word = read(i);
+            hash = (hash ^ (u64{word.sampler} << 32 | word.texture)) * 0xff51afd7ed558ccdull;
+            hash = (hash ^ (hash >> 32) ^ word.shape) * 0xc4ceb9fe1a85ec53ull;
+        }
+        return hash ^ (hash >> 29);
+    }
+
     std::vector<Set> sets;
 };
 

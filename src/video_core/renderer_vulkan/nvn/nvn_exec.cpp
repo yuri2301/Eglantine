@@ -259,8 +259,8 @@ public:
         return empty;
     }
 
-    void BindSubmission(const VC::Submission& submission) {
-        draw.BeginSubmission(*this, submission);
+    void BindSubmission(const VC::Submission& submission, const PassSegments* scan) {
+        draw.BeginSubmission(*this, submission, scan);
     }
 
     ~Recorder() {
@@ -300,6 +300,7 @@ public:
                       const PassSegments* upcoming_segments = nullptr) {
         lookahead_submission = &submission;
         lookahead_list = list_index;
+        pass_scan = upcoming_segments;
         pass_segments = upcoming_segments
                             ? upcoming_segments->CursorOf(list_index, submission.lists[list_index])
                             : PassSegmentCursor{};
@@ -1086,6 +1087,7 @@ private:
     const VC::Submission* lookahead_submission{};
     size_t lookahead_list{0};
     PassSegmentCursor pass_segments;
+    const PassSegments* pass_scan{};
     std::span<const u64> current_list;
     size_t next_record{0};
     bool finished{false};
@@ -3240,10 +3242,10 @@ std::optional<ImportedRange> FindImportedRange(Pool& pool, u64 offset, u64 size)
     if (pool.backing == Pool::Backing::Imported) {
         return ImportedRange{pool.Handle(), offset, pool.size};
     }
-    if (pool.backing != Pool::Backing::Mirror || pool.HasPendingMirrorWrite(offset, size)) {
+    if (pool.backing != Pool::Backing::Mirror) {
         return std::nullopt;
     }
-    if (const Pool::SplitRun* const run = pool.FindSplitRun(offset, size)) {
+    if (const Pool::SplitRun* const run = pool.FindReadableSplitRun(offset, size)) {
         return ImportedRange{*run->imported.buffer, offset - run->offset, run->size};
     }
     return std::nullopt;
@@ -7658,6 +7660,13 @@ void Recorder::FlushDeferredReports() {
 }
 
 bool Recorder::SamplesReportFollows() const {
+    if (pass_scan) {
+        const auto report = pass_scan->ReportFollows(lookahead_list, current_list, next_record,
+                                                    CounterType::SamplesPassed);
+        if (report) {
+            return *report;
+        }
+    }
     const auto scan = [](std::span<const u64> list, size_t from, bool& decided) {
         size_t index = from;
         while (index < list.size()) {
@@ -7676,6 +7685,7 @@ bool Recorder::SamplesReportFollows() const {
                 return true;
             }
             if (header->op == static_cast<u16>(VC::Op::ResetCounter) &&
+                header->size >= sizeof(VC::RecordHeader) + sizeof(VC::ResetCounterPayload) &&
                 payload[0] == CounterType::SamplesPassed) {
                 decided = true;
                 return false;
@@ -9838,7 +9848,7 @@ VC::StreamItem::Step SubmissionItem::Advance(bool release) {
                                      fmt::format("q={}", submission.queue));
             }
             recorder = std::make_unique<Recorder>(impl, submission.queue, *flight);
-            recorder->BindSubmission(submission);
+            recorder->BindSubmission(submission, segments.Get());
         }
         impl.replay_seq.store(submission.seq, std::memory_order_relaxed);
         const u64 replayed_before = recorder->RecordsReplayed();

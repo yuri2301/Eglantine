@@ -282,6 +282,10 @@ struct Pool {
         }
         return nullptr;
     }
+    [[nodiscard]] const SplitRun* FindReadableSplitRun(u64 offset, u64 range_size) {
+        const SplitRun* const run = FindSplitRun(offset, range_size);
+        return run && !HasPendingMirrorWrite(offset, range_size) ? run : nullptr;
+    }
     [[nodiscard]] bool SharesGuestMemory() const noexcept {
         return backing == Backing::Imported ||
                (backing == Backing::Mirror && !split_runs.empty());

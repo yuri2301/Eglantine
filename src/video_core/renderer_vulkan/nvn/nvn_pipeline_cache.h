@@ -288,6 +288,51 @@ struct SharedPipelineLayout {
     DescriptorTemplateLayout descriptor_scratch;
 };
 
+struct CombinedImageReads {
+    static constexpr size_t MAX_IMAGES = 16;
+    struct Slot {
+        u8 stage{};
+        u8 index{};
+        u8 type{};
+        bool is_integer{};
+    };
+
+    [[nodiscard]] static CombinedImageReads From(const VC::DescriptorLayout& layout) {
+        CombinedImageReads reads;
+        for (const VC::DescriptorBinding& binding : layout.bindings) {
+            if (!binding.supported || binding.kind == VC::DescriptorKind::StorageImage) {
+                return {};
+            }
+            if (binding.kind != VC::DescriptorKind::CombinedImageSampler) {
+                reads.trailing = 0;
+                continue;
+            }
+            if (reads.count == MAX_IMAGES || binding.count != 1 ||
+                binding.texture.source != VC::HandleSource::Combined ||
+                binding.sampler.source != VC::HandleSource::None ||
+                binding.texture.slot >= VC::CombinedHandleSlots ||
+                static_cast<u32>(binding.stage) >= VC::ShaderStageCount ||
+                static_cast<u32>(binding.type) >= Shader::NUM_TEXTURE_TYPES) {
+                return {};
+            }
+            reads.slots[reads.count++] = {
+                static_cast<u8>(binding.stage), static_cast<u8>(binding.texture.slot),
+                static_cast<u8>(binding.type), binding.is_integer};
+            ++reads.trailing;
+        }
+        return reads;
+    }
+
+    [[nodiscard]] std::span<const VC::DescriptorBinding> Pending(
+        std::span<const VC::DescriptorBinding> bindings, bool served) const {
+        return served ? bindings.first(bindings.size() - trailing) : bindings;
+    }
+
+    std::array<Slot, MAX_IMAGES> slots;
+    u32 count{};
+    u32 trailing{};
+};
+
 struct PipelineBase {
     std::shared_ptr<const SharedPipelineLayout> shared_layout;
     std::shared_ptr<const void> linked_library_cache;
@@ -299,6 +344,7 @@ struct PipelineBase {
     bool push_descriptors{};
     bool descriptors_read_only{};
     VC::DescriptorLayout descriptors;
+    CombinedImageReads combined_images;
     u32 push_constant_size{};
     VkShaderStageFlags push_constant_stages{};
     VC::ComputeDriverLayout compute_layout;
